@@ -1,0 +1,26 @@
+# Render Blueprint: one web service that runs the API and serves the dashboard on one https address.
+# Render asks for every value marked "sync: false" when you create the Blueprint. Never put secrets in this file.
+services:
+  - type: web
+    name: dmw-sales-bot
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: cd api && npm ci --include=dev && npx prisma generate && npm run build && cd ../web && npm ci --include=dev && npx ng build
+    startCommand: cd api && npx prisma migrate deploy && node dist/main
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: PUBLIC_WEB_URL
+        sync: false
