@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface KnowledgeInput {
@@ -6,6 +6,8 @@ export interface KnowledgeInput {
   kind: string;
   body: string;
   tags: string[];
+  /** Phase 12: null means every brand. */
+  brand_id?: string | null;
 }
 
 const CHUNK_SIZE = 800;
@@ -28,8 +30,9 @@ export function chunkText(text: string): string[] {
 export class KnowledgeService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async list() {
+  async list(brandId?: string) {
     const rows = await this.prisma.kbDocument.findMany({
+      where: brandId ? { OR: [{ brand_id: brandId }, { brand_id: null }] } : {},
       orderBy: { updated_at: 'desc' },
       include: { _count: { select: { chunks: true } } },
     });
@@ -48,7 +51,14 @@ export class KnowledgeService {
     ]);
   }
 
+  private async checkBrand(input: KnowledgeInput) {
+    if (input.brand_id && !(await this.prisma.brand.findUnique({ where: { id: input.brand_id }, select: { id: true } }))) {
+      throw new BadRequestException('Choose a brand that exists.');
+    }
+  }
+
   async create(input: KnowledgeInput) {
+    await this.checkBrand(input);
     const doc = await this.prisma.kbDocument.create({ data: input });
     await this.index(doc.id);
     return doc;
@@ -56,6 +66,7 @@ export class KnowledgeService {
 
   async update(id: string, input: KnowledgeInput) {
     await this.ensure(id);
+    await this.checkBrand(input);
     const doc = await this.prisma.kbDocument.update({ where: { id }, data: input });
     await this.index(id);
     return doc;
@@ -79,14 +90,17 @@ export class KnowledgeService {
     }
   }
 
-  async search(text: string, take = 5): Promise<string[]> {
+  /** Phase 12: with a brand, only that brand's documents and the shared ones. */
+  async search(text: string, take = 5, brandId: string | null = null): Promise<string[]> {
     const words = [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].slice(0, 20);
     if (!words.length) return [];
     const query = words.join(' | ');
     const rows = await this.prisma.$queryRaw<{ text: string }[]>`
-      SELECT text FROM kb_chunks
-      WHERE to_tsvector('simple', text) @@ to_tsquery('simple', ${query})
-      ORDER BY ts_rank(to_tsvector('simple', text), to_tsquery('simple', ${query})) DESC
+      SELECT c.text FROM kb_chunks c
+      LEFT JOIN kb_documents d ON d.id = c.document_id
+      WHERE to_tsvector('simple', c.text) @@ to_tsquery('simple', ${query})
+        AND (${brandId}::uuid IS NULL OR d.brand_id IS NULL OR d.brand_id = ${brandId}::uuid)
+      ORDER BY ts_rank(to_tsvector('simple', c.text), to_tsquery('simple', ${query})) DESC
       LIMIT ${take}`;
     return rows.map((row) => row.text);
   }

@@ -36,9 +36,13 @@
     "bcryptjs": "^3.0.3",
     "dotenv": "^17.4.2",
     "helmet": "^8.3.0",
+    "imapflow": "^1.7.8",
+    "mailparser": "^3.15.2",
     "pg": "^8.23.1",
+    "playwright-core": "^1.65.2",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
+    "sharp": "^0.35.5",
     "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },

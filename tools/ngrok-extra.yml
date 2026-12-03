@@ -1,0 +1,3 @@
+version: "3"
+agent:
+  crl_noverify: true

@@ -3,17 +3,20 @@ import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { errorText } from '../core/auth';
+import { BrandFilter } from '../core/brand-filter';
 import { KnowledgeDoc, LeadsApi } from '../core/leads-api';
+import { BrandSelect } from '../layout/brand-select';
 
-const blank = () => ({ id: null as string | null, title: '', kind: 'faq', body: '', tags: '' });
+const blank = (brand: string | null = null) => ({ id: null as string | null, title: '', kind: 'faq', body: '', tags: '', brand_id: brand });
 
 @Component({
   selector: 'app-knowledge-page',
-  imports: [FormsModule, DatePipe],
+  imports: [FormsModule, DatePipe, BrandSelect],
   template: `
     <div class="row-between page-head">
       <div><h1>Knowledge Base</h1><p>Facts the bot may use in its replies.</p></div>
-      <div class="row">
+      <div class="row wrap">
+        <app-brand-select (changed)="load()" />
         <button class="btn btn-secondary" type="button" (click)="reindex()">Reindex</button>
         <button class="btn btn-primary" type="button" (click)="edit()"><span class="icon" aria-hidden="true">add</span>Add entry</button>
       </div>
@@ -29,6 +32,16 @@ const blank = () => ({ id: null as string | null, title: '', kind: 'faq', body: 
                 @for (kind of kinds; track kind[0]) { <option [value]="kind[0]">{{ kind[1] }}</option> }
               </select>
             </label>
+            @if (brands.brands().length > 1) {
+              <label class="field">
+                <span>Brand</span>
+                <select class="input" name="brand" [(ngModel)]="form.brand_id">
+                  <option [ngValue]="null">Every brand</option>
+                  @for (b of brands.brands(); track b.id) { <option [ngValue]="b.id">{{ b.name }}</option> }
+                </select>
+                <small class="muted">The bot uses this entry only for clients of this brand.</small>
+              </label>
+            }
             <label class="field"><span>Style tags, separated by commas</span><input class="input" name="tags" [(ngModel)]="form.tags" /></label>
           </div>
           <label class="field"><span>Text</span><textarea class="input knowledge-body" name="body" dir="auto" required [(ngModel)]="form.body"></textarea></label>
@@ -42,11 +55,14 @@ const blank = () => ({ id: null as string | null, title: '', kind: 'faq', body: 
       <section class="card">
         <div class="table-wrap">
           <table class="table">
-            <thead><tr><th>Title</th><th>Type</th><th>Tags</th><th>Chunks</th><th>Last indexed</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Title</th>@if (brands.brands().length > 1) { <th>Brand</th> }<th>Type</th><th>Tags</th><th>Chunks</th><th>Last indexed</th><th>Actions</th></tr></thead>
             <tbody>
               @for (doc of docs(); track doc.id) {
                 <tr>
                   <td><strong>{{ doc.title }}</strong></td>
+                  @if (brands.brands().length > 1) {
+                    <td>@if (brandOf(doc.brand_id); as b) { <span class="chip brand-chip"><span class="brand-dot" aria-hidden="true" [style.background]="b.color"></span>{{ b.name }}</span> } @else { <span class="muted">Every brand</span> }</td>
+                  }
                   <td><span class="chip">{{ label(doc.kind) }}</span></td>
                   <td>{{ doc.tags.join(', ') || 'None' }}</td>
                   <td>{{ doc.chunk_count }}</td>
@@ -57,7 +73,7 @@ const blank = () => ({ id: null as string | null, title: '', kind: 'faq', body: 
                   </div></td>
                 </tr>
               } @empty {
-                <tr><td colspan="6" class="muted">Add your services, FAQs and portfolio notes here.</td></tr>
+                <tr><td colspan="7" class="muted">Add your services, FAQs and portfolio notes here.</td></tr>
               }
             </tbody>
           </table>
@@ -69,6 +85,7 @@ const blank = () => ({ id: null as string | null, title: '', kind: 'faq', body: 
 export class KnowledgePage {
   private readonly api = inject(LeadsApi);
   private readonly toast = inject(MatSnackBar);
+  readonly brands = inject(BrandFilter);
   readonly kinds = [['service', 'Service'], ['faq', 'FAQ'], ['policy', 'Policy'], ['portfolio', 'Portfolio']];
   readonly docs = signal<KnowledgeDoc[]>([]);
   readonly open = signal(false);
@@ -81,7 +98,11 @@ export class KnowledgePage {
   }
 
   load() {
-    this.api.knowledge().subscribe((docs) => this.docs.set(docs));
+    this.api.knowledge(this.brands.selected()).subscribe((docs) => this.docs.set(docs));
+  }
+
+  brandOf(id: string | null) {
+    return id ? (this.brands.brands().find((b) => b.id === id) ?? null) : null;
   }
 
   label(kind: string) {
@@ -90,7 +111,9 @@ export class KnowledgePage {
 
   edit(doc?: KnowledgeDoc) {
     this.error.set('');
-    this.form = doc ? { id: doc.id, title: doc.title, kind: doc.kind, body: doc.body, tags: doc.tags.join(', ') } : blank();
+    this.form = doc
+      ? { id: doc.id, title: doc.title, kind: doc.kind, body: doc.body, tags: doc.tags.join(', '), brand_id: doc.brand_id }
+      : blank(this.brands.selected() || null);
     this.open.set(true);
   }
 

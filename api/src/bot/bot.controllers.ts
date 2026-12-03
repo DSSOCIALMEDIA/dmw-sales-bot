@@ -14,6 +14,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   StreamableFile,
   UnauthorizedException,
   UploadedFiles,
@@ -36,8 +37,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from './ai.service';
 import type { AiSettingsInput } from './ai.service';
 import { botText } from './bot-rules';
+import { brainLanguage, brainOf, greetingLine } from './brand-brain';
 import { BotService } from './bot.service';
 import { KnowledgeService } from './knowledge.service';
+import { artworkAllowed, artworkMessage, artworkSchema, widgetOrigins } from './widget';
+import type { ArtworkInput } from './widget';
 import { NOT_TEST } from '../leads/leads.service';
 import type { KnowledgeInput } from './knowledge.service';
 
@@ -60,6 +64,7 @@ const knowledgeSchema = z.object({
   kind: z.enum(['service', 'faq', 'policy', 'portfolio']),
   body: z.string().trim().min(1).max(20_000),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+  brand_id: z.string().uuid().nullable().optional(),
 });
 const stageSchema = z.object({ stage: z.enum(LeadStage), reason: z.string().trim().max(300).optional() });
 
@@ -96,8 +101,8 @@ export class KnowledgeController {
   constructor(private readonly knowledge: KnowledgeService) {}
 
   @Get()
-  list() {
-    return this.knowledge.list();
+  list(@Query('brand_id') brandId?: string) {
+    return this.knowledge.list(brandId && /^[0-9a-f-]{36}$/i.test(brandId) ? brandId : undefined);
   }
 
   @Post()
@@ -257,14 +262,28 @@ export class PublicChatController {
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('start')
-  async start(@Body(new ZodPipe(z.object({ source: z.string().trim().max(120).optional() }) as never)) body: { source?: string }) {
+  async start(@Body(new ZodPipe(z.object({ source: z.string().trim().max(120).optional(), brand: z.string().uuid().optional().catch(undefined) }) as never)) body: { source?: string; brand?: string }) {
     const config = await this.ai.config();
     const ready = this.ai.isReady(config);
+    // Phase 12: a chat link can name a brand (/chat?brand=...). Paused or unknown brands use the main brand.
+    const row = body.brand ? await this.prisma.brand.findFirst({ where: { id: body.brand, active: true } }) : await this.prisma.brand.findFirst({ where: { is_default: true } });
+    const brain = brainOf(row, config.brand_name);
+    const language = brainLanguage(brain, 'en') ?? 'en';
     const greeting = ready
-      ? `${botText('disclosure', 'en', { brand: config.brand_name })} ${botText('ask_art_type', 'en')}`
-      : `Welcome to ${config.brand_name}. Tell us about your idea and our team will reply here.`;
-    const lead = await this.leads.startWebsiteChat(randomUUID(), body.source, greeting, ready);
+      ? greetingLine(brain, botText('disclosure', language, { brand: brain.name }), brain.sells === 'GOODS' ? botText('how_can_i_help', language) : botText('ask_art_type', language))
+      : `Welcome to ${brain.name}. Tell us what you need and our team will reply here.`;
+    const lead = await this.leads.startWebsiteChat(randomUUID(), body.source, greeting, ready, row?.id);
     return { token: await this.visitor.sign(lead.id) };
+  }
+
+  /** Phase 12: the brand name for the chat header. */
+  @Public()
+  @SkipThrottle()
+  @Get('brand')
+  async brand(@Headers('authorization') authorization?: string) {
+    const leadId = await this.visitor.leadId(authorization);
+    const lead = await this.prisma.lead.findUnique({ where: { id: leadId }, select: { brand: { select: { name: true } } } });
+    return { name: lead?.brand?.name ?? (await this.ai.config()).brand_name };
   }
 
   @Public()
@@ -280,7 +299,8 @@ export class PublicChatController {
     });
     return rows.map((row) => ({
       ...row,
-      attachments: (row.attachments as { kind: string; filename?: string }[]).map(({ kind, filename }) => ({ kind, filename })),
+      // Phase 10: sample pictures carry a public address (src) the page can show.
+      attachments: (row.attachments as { kind: string; filename?: string; src?: string }[]).map(({ kind, filename, src }) => ({ kind, filename, ...(src ? { src } : {}) })),
     }));
   }
 
@@ -296,6 +316,17 @@ export class PublicChatController {
     const leadId = await this.visitor.leadId(authorization);
     if (!body.text && !images?.length) throw new BadRequestException('Write a message or add an image.');
     await this.leads.ingestWebsiteChat(leadId, body.text, images ?? []);
+    return { ok: true };
+  }
+
+  /** "Order similar" on a shop page: the chat is told which piece the client means. */
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('artwork')
+  async artwork(@Headers('authorization') authorization: string | undefined, @Body(new ZodPipe(artworkSchema as never)) body: ArtworkInput) {
+    const leadId = await this.visitor.leadId(authorization);
+    if (!artworkAllowed(body.url, widgetOrigins())) throw new BadRequestException('This piece is not from our shop.');
+    await this.leads.ingestWebsiteChat(leadId, artworkMessage(body.title, body.url), []);
     return { ok: true };
   }
 

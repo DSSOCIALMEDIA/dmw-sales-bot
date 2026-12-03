@@ -111,5 +111,5 @@ export function errorText(error: unknown): string[] {
     });
   }
   if (Array.isArray(body?.message)) return body.message;
-  return [body?.message ?? 'Something went wrong. Please try again.'];
+  return [body?.message ?? `Something went wrong (code ${error.status}). Check the API window for the red error line.`];
 }

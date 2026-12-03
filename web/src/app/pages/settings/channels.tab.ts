@@ -6,10 +6,11 @@ import { errorText } from '../../core/auth';
 import { LeadsApi, WhatsAppStatus } from '../../core/leads-api';
 import { MetaCard } from './meta-card';
 import { ShopifyCard } from './shopify-card';
+import { PlatformsCard } from './platforms-card';
 
 @Component({
   selector: 'app-channels-tab',
-  imports: [FormsModule, DatePipe, ShopifyCard, MetaCard],
+  imports: [FormsModule, DatePipe, ShopifyCard, MetaCard, PlatformsCard],
   template: `
     @if (status(); as s) {
       <form class="stack" (ngSubmit)="save()">
@@ -55,6 +56,7 @@ import { ShopifyCard } from './shopify-card';
       </form>
       <app-meta-card name="instagram" />
       <app-meta-card name="messenger" />
+      <app-platforms-card />
       <app-shopify-card />
     } @else {
       <div class="stack"><div class="skeleton"></div><div class="skeleton"></div></div>

@@ -177,7 +177,9 @@ export class WhatsAppAdapter implements ChannelAdapter {
     const body =
       message.kind === 'text'
         ? { messaging_product: 'whatsapp', to, type: 'text', text: { body: message.text } }
-        : {
+        : message.kind === 'image'
+          ? { messaging_product: 'whatsapp', to, type: 'image', image: { link: message.url, ...(message.caption ? { caption: message.caption.slice(0, 1000) } : {}) } }
+          : {
             messaging_product: 'whatsapp',
             to,
             type: 'template',

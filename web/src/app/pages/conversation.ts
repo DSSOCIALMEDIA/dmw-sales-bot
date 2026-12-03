@@ -73,7 +73,11 @@ export class MessageAttachment implements OnDestroy {
                 <span class="bubble-badge"><span class="icon" aria-hidden="true">{{ message.sender === 'BOT' ? 'smart_toy' : 'person' }}</span>{{ message.sender === 'BOT' ? 'Bot' : 'Team' }}</span>
               }
               @for (file of message.attachments; track $index) {
-                <app-message-attachment [leadId]="l.id" [messageId]="message.id" [index]="$index" [isImage]="file.kind === 'image' || file.kind === 'sticker'" [name]="file.filename" />
+                @if (file.src) {
+                  <img class="bubble-picture" [src]="file.src" [alt]="file.filename || 'Sample picture'" loading="lazy" />
+                } @else {
+                  <app-message-attachment [leadId]="l.id" [messageId]="message.id" [index]="$index" [isImage]="file.kind === 'image' || file.kind === 'sticker'" [name]="file.filename" />
+                }
               }
               @if (message.text) {
                 <p class="bubble-text" [class]="scriptClass(message.text)" [attr.dir]="isRtl(message.text) ? 'rtl' : 'ltr'">{{ message.text }}</p>

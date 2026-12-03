@@ -8,9 +8,20 @@ import { JwtAuthGuard, RolesGuard } from './auth/auth.guards';
 import { AuthModule } from './auth/auth.module';
 import { LeadsModule } from './leads/leads.module';
 import { PrismaModule, PrismaService } from './prisma/prisma.service';
+import { SiteBrainModule } from './site-brain/site-brain.controller';
 
 /** Raised with every update. The dashboard compares it to spot an old API window that is still running. */
-export const API_BUILD = 8;
+export const API_BUILD = 20;
+
+/** http://localhost:3000/api: a simple "running" page instead of 404. */
+@Controller()
+class RootController {
+  @Public()
+  @Get()
+  root() {
+    return { status: 'ok', message: 'DMW Sales Bot API is running. Open the dashboard at http://localhost:4200', health: '/api/health' };
+  }
+}
 
 @Controller('health')
 class HealthController {
@@ -32,8 +43,9 @@ class HealthController {
     AuthModule,
     LeadsModule, // Before AdminSettingsModule, whose /admin/:kind route is broad.
     AdminSettingsModule,
+    SiteBrainModule,
   ],
-  controllers: [HealthController],
+  controllers: [RootController, HealthController],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },

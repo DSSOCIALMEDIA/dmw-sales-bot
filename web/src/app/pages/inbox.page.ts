@@ -6,18 +6,21 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { debounceTime, map, Subject } from 'rxjs';
 import { errorText } from '../core/auth';
 import { CHANNELS, InboxLive, LeadDetail, LeadFilters, LeadMessage, LeadRow, LeadsApi, STAGES } from '../core/leads-api';
+import { BrandFilter } from '../core/brand-filter';
+import { BrandSelect } from '../layout/brand-select';
 import { Conversation } from './conversation';
 import { LeadPanel } from './lead-panel';
 
 @Component({
   selector: 'app-inbox-page',
-  imports: [FormsModule, DatePipe, RouterLink, Conversation, LeadPanel],
+  imports: [FormsModule, DatePipe, RouterLink, Conversation, LeadPanel, BrandSelect],
   template: `
     <div class="inbox" [class.has-lead]="leadId()" [class.show-details]="showDetails()">
       <aside class="inbox-list" aria-label="Conversations">
         <div class="inbox-tools">
           <div class="row-between"><h1>Inbox</h1><button class="btn btn-secondary btn-small" type="button" (click)="openOutside()"><span class="icon" aria-hidden="true">add_comment</span>Add chat</button></div>
           <input class="input" placeholder="Search" aria-label="Search conversations" [ngModel]="filters.q" (ngModelChange)="filters.q = $event; reload()" />
+          <app-brand-select (changed)="filters.brand_id = $event; reload()" />
           <div class="inbox-filters">
             <select class="input" aria-label="Channel" [(ngModel)]="filters.channel" (ngModelChange)="reload()">
               <option value="">All channels</option>
@@ -51,6 +54,7 @@ import { LeadPanel } from './lead-panel';
                 </span>
                 <span class="inbox-preview" dir="auto">{{ lead.last_message_preview || 'No messages' }}</span>
                 <span class="row">
+                  @if (showBrands() && lead.brand; as b) { <span class="chip brand-chip"><span class="brand-dot" aria-hidden="true" [style.background]="b.color"></span>{{ b.name }}</span> }
                   <span class="chip">{{ stages[lead.stage] }}</span>
                   @if (lead.score) { <span class="chip chip-neutral">{{ lead.score }}</span> }
                   @if (lead.unread) { <span class="chip chip-danger"><span class="icon" aria-hidden="true">mark_chat_unread</span>Unread</span> }
@@ -77,7 +81,7 @@ import { LeadPanel } from './lead-panel';
             <a class="btn btn-ghost btn-icon chat-back" routerLink="/inbox" aria-label="Back to list"><span class="icon" aria-hidden="true">arrow_back</span></a>
             <div class="chat-title">
               <h2>{{ l.name || l.handle || 'Unknown client' }}</h2>
-              <small class="muted">{{ channels[l.channel].label }} {{ l.phone ? '+' + l.phone : l.email }}</small>
+              <small class="muted">{{ channels[l.channel].label }}{{ l.account ? ' via ' + (l.account.username ? '@' + l.account.username : l.account.label) : '' }}{{ l.brand && showBrands() ? ' · ' + l.brand.name : '' }} {{ l.phone ? '+' + l.phone : l.email }}</small>
             </div>
             <button class="btn btn-ghost chat-info" type="button" (click)="showDetails.set(!showDetails())">
               <span class="icon" aria-hidden="true">info</span>Details
@@ -152,8 +156,11 @@ export class InboxPage {
     { value: 'other', label: 'Other' },
   ];
   private readonly router = inject(Router);
-  filters: Required<Pick<LeadFilters, 'channel' | 'stage' | 'temperature' | 'assigned' | 'q'>> & Pick<LeadFilters, 'unread' | 'handover'> = {
-    channel: '', stage: '', temperature: '', assigned: '', q: '',
+  private readonly brandFilter = inject(BrandFilter);
+  /** Phase 11: brand chips only when there is more than one brand. */
+  readonly showBrands = computed(() => this.brandFilter.brands().length > 1);
+  filters: Required<Pick<LeadFilters, 'channel' | 'stage' | 'temperature' | 'assigned' | 'q' | 'brand_id'>> & Pick<LeadFilters, 'unread' | 'handover'> = {
+    channel: '', stage: '', temperature: '', assigned: '', q: '', brand_id: this.brandFilter.selected(),
   };
 
   constructor() {

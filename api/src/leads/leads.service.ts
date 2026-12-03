@@ -20,6 +20,7 @@ import { randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../auth/auth.decorators';
 import { BotService } from '../bot/bot.service';
+import { CampaignsService } from '../campaigns/campaigns.service';
 import { InboundMessage, InboundReadAll, InboundStatus, OutboundMessage } from '../channels/channel.types';
 import { ChannelRegistry, HAND_CHANNELS } from '../channels/channel-registry.service';
 import { RealtimeGateway } from '../channels/realtime.gateway';
@@ -36,6 +37,8 @@ export interface LeadQuery {
   unread?: boolean;
   handover?: boolean;
   q?: string;
+  /** Phase 11: only this brand's clients. */
+  brand_id?: string;
   take: number;
 }
 
@@ -92,6 +95,9 @@ export const NOT_TEST: Prisma.LeadWhereInput = { OR: [{ handle: null }, { NOT: {
 
 const LIST_INCLUDE = {
   assigned_seller: { select: { id: true, name: true } },
+  // Phase 11: brand chip and the account the client wrote to.
+  brand: { select: { id: true, name: true, color: true } },
+  account: { select: { id: true, label: true, username: true } },
   handovers: { where: { closed_at: null }, select: { id: true, reason: true }, take: 1 },
 } satisfies Prisma.LeadInclude;
 
@@ -107,20 +113,27 @@ export class LeadsService {
     private readonly bot: BotService,
     private readonly quotes: QuotesService,
     private readonly followups: FollowupsService,
+    private readonly campaigns: CampaignsService,
   ) {}
 
   /** AGREE and payment screenshots are handled by the system first. Everything else goes to the bot. */
-  private async afterClientMessage(leadId: string, messageId: string) {
+  /** After a client message is saved: follow-ups, campaigns, quotes, then the bot. Phase 16 calls it for webhook platforms. */
+  async afterClientMessage(leadId: string, messageId: string) {
     // Follow-ups stop the moment the client replies.
     await this.followups.onClientMessage(leadId, messageId).catch(() => undefined);
+    // Phase 10: a keyword or the client's country joins a campaign.
+    await this.campaigns.onClientMessage(leadId, messageId).catch((error: unknown) => {
+      this.logger.warn(`Campaign check failed: ${error instanceof Error ? error.message : 'unknown'}`);
+    });
     const handled = await this.quotes.handleClientMessage(leadId, messageId).catch((error: unknown) => {
       this.logger.error(`Quote step failed: ${error instanceof Error ? error.message : 'unknown'}`);
       return false;
     });
     if (handled) return;
     // TikTok and pasted chats: the bot writes a draft for the team, it cannot send there.
-    const lead = await this.prisma.lead.findUnique({ where: { id: leadId }, select: { channel: true } });
-    if (lead && HAND_CHANNELS.includes(lead.channel)) return;
+    const lead = await this.prisma.lead.findUnique({ where: { id: leadId }, select: { id: true, channel: true, handle: true, phone: true, last_client_message_at: true, account_id: true } });
+    // Phase 16: a webhook platform with a reply address is answered by the bot like any other chat.
+    if (lead && HAND_CHANNELS.includes(lead.channel) && (await this.channels.plan(lead, false)).route === 'hand') return;
     await this.bot.enqueue(leadId, messageId);
   }
 
@@ -147,6 +160,7 @@ export class LeadsService {
     const q = query.q?.trim();
     const filters: Prisma.LeadWhereInput[] = [this.scope(user), NOT_TEST];
     if (query.channel) filters.push({ channel: query.channel });
+    if (query.brand_id) filters.push({ brand_id: query.brand_id });
     if (query.stage) filters.push({ stage: query.stage });
     if (query.temperature) filters.push({ temperature: query.temperature });
     if (query.assigned === 'me') filters.push({ assigned_seller_id: user.id });
@@ -296,7 +310,7 @@ export class LeadsService {
     if (!plan.can_reply) throw new ConflictException(plan.reason);
     if (message.kind === 'text' && plan.needs_template) throw new ConflictException(plan.reason);
 
-    const text = message.kind === 'text' ? message.text : `Template: ${message.name}`;
+    const text = message.kind === 'text' ? message.text : message.kind === 'template' ? `Template: ${message.name}` : (message.caption ?? null);
     const row = await this.prisma.leadMessage.create({
       data: {
         lead_id: id,
@@ -317,8 +331,8 @@ export class LeadsService {
         await tx.lead.update({
           where: { id },
           data: {
-            // A human reply pauses the bot until someone hands the chat back.
-            bot_paused: true,
+            // No pause: if the client writes again and nobody answers within a few minutes, the bot does.
+            // Use the Pause button to keep the bot out of this chat completely.
             assigned_seller_id: lead.assigned_seller_id ?? user.id,
             last_message_at: updated.sent_at,
             last_message_preview: preview(text),
@@ -422,10 +436,12 @@ export class LeadsService {
     await this.afterClientMessage(saved.leadId, saved.messageId);
   }
 
-  async startWebsiteChat(visitorId: string, source: string | undefined, greeting: string, fromBot: boolean) {
+  async startWebsiteChat(visitorId: string, source: string | undefined, greeting: string, fromBot: boolean, brandId?: string) {
     const now = new Date();
     const lead = await this.prisma.lead.create({
       data: {
+        // Phase 12: the brand from the chat link. Empty: the main brand (database default).
+        ...(brandId ? { brand_id: brandId } : {}),
         channel: Channel.WEBSITE_CHAT,
         handle: visitorId,
         name: 'Website visitor',
@@ -479,7 +495,11 @@ export class LeadsService {
       });
     });
     this.realtime.leadChanged(leadId);
-    await this.afterClientMessage(leadId, message.id);
+    // The client's message is already saved. If the bot/AI step fails, do not turn the
+    // visitor's request into an error: the bot job retries and then hands over to the team.
+    await this.afterClientMessage(leadId, message.id).catch((error: unknown) => {
+      this.logger.error(`After-message step failed: ${error instanceof Error ? error.message : 'unknown'}`);
+    });
   }
 
   private prepareUploads(images: UploadedImage[]) {
@@ -549,7 +569,12 @@ export class LeadsService {
       }
     }
     const existing = await this.prisma.lead.findUnique({ where: { channel_handle: { channel, handle: event.from } } });
-    const name = existing?.name ?? event.name ?? (await adapter.profileName(event.from));
+    // Phase 11: which connected account got this message. Unknown ids (the main account) stay empty.
+    const account = event.account
+      ? await this.prisma.channelAccount.findUnique({ where: { channel_external_id: { channel, external_id: event.account } }, select: { id: true, brand_id: true, seller_id: true } })
+      : null;
+    if (account) await this.prisma.channelAccount.update({ where: { id: account.id }, data: { last_event_at: new Date() } }).catch(() => undefined);
+    const name = existing?.name ?? event.name ?? (await adapter.profileName(event.from, existing?.account_id ?? account?.id ?? null));
     const text = event.comment ? `Comment on a post: ${event.text ?? ''}`.trim() : event.text;
     const saved = await this.prisma.$transaction(
       async (tx) => {
@@ -567,7 +592,15 @@ export class LeadsService {
             : {}),
         };
         const lead = current
-          ? await tx.lead.update({ where: { id: current.id }, data: { ...summary, name: current.name ?? name, language: current.language ?? detectLanguage(event.text) } })
+          ? await tx.lead.update({
+              where: { id: current.id },
+              data: {
+                ...summary,
+                name: current.name ?? name,
+                language: current.language ?? detectLanguage(event.text),
+                ...(account && !current.account_id ? { account_id: account.id, brand_id: account.brand_id } : {}),
+              },
+            })
           : await tx.lead.create({
               data: {
                 ...summary,
@@ -576,6 +609,7 @@ export class LeadsService {
                 name,
                 language: detectLanguage(event.text),
                 source_tag: event.comment ? `${channel.toLowerCase()}_comment` : channel.toLowerCase(),
+                ...(account ? { account_id: account.id, brand_id: account.brand_id, ...(account.seller_id ? { assigned_seller_id: account.seller_id } : {}) } : {}),
               },
             });
         if (uploads.length) await tx.leadFile.createMany({ data: uploads.map((file) => ({ ...file, lead_id: lead.id })) });
@@ -602,7 +636,12 @@ export class LeadsService {
   }
 
   private async ingestEcho(channel: Channel, event: InboundMessage) {
-    const lead = await this.prisma.lead.findUnique({ where: { channel_handle: { channel, handle: event.from } } });
+    // Lily wrote first from the app (outreach): the chat joins the inbox now, so the bot knows a person started it.
+    const lead =
+      (await this.prisma.lead.findUnique({ where: { channel_handle: { channel, handle: event.from } } })) ??
+      (await this.prisma.lead
+        .create({ data: { channel, handle: event.from, language: detectLanguage(event.text), source_tag: `${channel.toLowerCase()}_outreach` } })
+        .catch(() => this.prisma.lead.findUnique({ where: { channel_handle: { channel, handle: event.from } } })));
     if (!lead) return;
     // Our own send: the webhook can arrive before we saved the message id.
     const ours = await this.prisma.leadMessage.findFirst({
@@ -619,6 +658,23 @@ export class LeadsService {
       await this.prisma.leadMessage.update({ where: { id: ours.id }, data: { channel_message_id: event.channel_message_id } }).catch(() => undefined);
       return;
     }
+    // Unified Login: the id from our send call and the id in the echo use different formats.
+    // The same text sent by us a moment ago is our own echo, not a person answering in the app.
+    if (event.text) {
+      const sentByUs = await this.prisma.leadMessage.findFirst({
+        where: { lead_id: lead.id, direction: MessageDirection.OUT, text: event.text, sent_at: { gte: new Date(Date.now() - 10 * 60_000) } },
+        select: { id: true },
+      });
+      if (sentByUs) return;
+    }
+    // A picture we sent (Phase 10 sample pictures) comes back without text.
+    if (!event.text && event.attachments.length) {
+      const pictureByUs = await this.prisma.leadMessage.findFirst({
+        where: { lead_id: lead.id, direction: MessageDirection.OUT, sender: MessageSender.BOT, NOT: { attachments: { equals: [] } }, sent_at: { gte: new Date(Date.now() - 10 * 60_000) } },
+        select: { id: true },
+      });
+      if (pictureByUs) return;
+    }
     await this.prisma.$transaction(async (tx) => {
       await tx.leadMessage.create({
         data: {
@@ -634,9 +690,10 @@ export class LeadsService {
       });
       await tx.lead.update({
         where: { id: lead.id },
-        data: { bot_paused: true, last_message_at: event.sent_at, last_message_preview: preview(event.text, event.attachments.length > 0) },
+        // No pause: the bot gives the person a few minutes and answers the client if they do not.
+        data: { last_message_at: event.sent_at, last_message_preview: preview(event.text, event.attachments.length > 0) },
       });
-      await this.audit.record({ actorId: null, action: 'lead.bot_paused', entityType: 'lead', entityId: lead.id, details: { reason: `A person replied from the ${channel === Channel.INSTAGRAM ? 'Instagram' : 'Facebook'} app` } }, tx);
+      await this.audit.record({ actorId: null, action: 'lead.person_replied', entityType: 'lead', entityId: lead.id, details: { reason: `A person replied from the ${channel === Channel.INSTAGRAM ? 'Instagram' : 'Facebook'} app` } }, tx);
     });
     this.realtime.leadChanged(lead.id);
   }

@@ -55,6 +55,9 @@ export interface LeadRow {
   assigned_seller_id: string | null;
   assigned_seller: { id: string; name: string } | null;
   handovers: { id: string; reason: string }[];
+  /** Phase 11: brand chip and the account the client wrote to. */
+  brand?: { id: string; name: string; color: string } | null;
+  account?: { id: string; label: string; username: string | null } | null;
 }
 
 export interface LeadDetail extends LeadRow {
@@ -80,7 +83,7 @@ export interface LeadMessage {
   direction: 'IN' | 'OUT';
   sender: 'BOT' | 'HUMAN' | 'CLIENT';
   text: string | null;
-  attachments: { kind: string; mime_type?: string; filename?: string }[];
+  attachments: { kind: string; mime_type?: string; filename?: string; src?: string }[];
   sent_at: string;
   delivery_state: string;
 }
@@ -128,6 +131,8 @@ export interface KnowledgeDoc {
   kind: string;
   body: string;
   tags: string[];
+  /** Phase 12: null means every brand. */
+  brand_id: string | null;
   indexed_at: string | null;
   chunk_count: number;
 }
@@ -182,7 +187,7 @@ export interface DesignReport {
   created_at: string;
 }
 
-export type LeadFilters = Partial<Record<'channel' | 'stage' | 'temperature' | 'assigned' | 'unread' | 'handover' | 'q', string>>;
+export type LeadFilters = Partial<Record<'channel' | 'stage' | 'temperature' | 'assigned' | 'unread' | 'handover' | 'q' | 'brand_id', string>>;
 
 @Injectable({ providedIn: 'root' })
 export class LeadsApi {
@@ -258,10 +263,10 @@ export class LeadsApi {
   closeHandover(id: string) {
     return this.http.post(`/api/handovers/${id}/close`, {});
   }
-  knowledge() {
-    return this.http.get<KnowledgeDoc[]>('/api/knowledge');
+  knowledge(brandId = '') {
+    return this.http.get<KnowledgeDoc[]>('/api/knowledge', { params: brandId ? { brand_id: brandId } : {} });
   }
-  saveKnowledge(id: string | null, body: Pick<KnowledgeDoc, 'title' | 'kind' | 'body' | 'tags'>) {
+  saveKnowledge(id: string | null, body: Pick<KnowledgeDoc, 'title' | 'kind' | 'body' | 'tags' | 'brand_id'>) {
     return id ? this.http.put(`/api/knowledge/${id}`, body) : this.http.post('/api/knowledge', body);
   }
   deleteKnowledge(id: string) {

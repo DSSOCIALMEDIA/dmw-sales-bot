@@ -11,6 +11,7 @@ import {
 import { LeadStage, PaymentStatus, Prisma, Role } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
+import { GrowthService } from '../growth/growth.service';
 import { botText } from '../bot/bot-rules';
 import { BotService, portalLink } from '../bot/bot.service';
 import { missingFields } from '../bot/scoring';
@@ -76,6 +77,7 @@ export class ProductionService implements OnApplicationBootstrap, OnModuleDestro
     private readonly bot: BotService,
     private readonly audit: AuditService,
     private readonly realtime: RealtimeGateway,
+    private readonly growth: GrowthService,
   ) {}
 
   onApplicationBootstrap() {
@@ -377,6 +379,8 @@ export class ProductionService implements OnApplicationBootstrap, OnModuleDestro
     if (error) this.logger.warn(`Delivered but stage not moved: ${error}`);
     await this.audit.record({ actorId, action: 'order.delivered', entityType: 'lead', entityId: order.lead_id, details: { order: orderId } });
     await this.bot.sendSystemMessage(order.lead_id, botText('delivered', order.lead.language, { link }));
+    // A birthday or anniversary from the brief is saved, so we can remind the client next year.
+    await this.growth.onDelivered(orderId).catch((error: unknown) => this.logger.warn(`Occasion not saved: ${error instanceof Error ? error.message : 'unknown'}`));
     this.realtime.leadChanged(order.lead_id);
   }
 

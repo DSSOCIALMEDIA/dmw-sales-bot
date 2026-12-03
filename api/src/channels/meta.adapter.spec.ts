@@ -1,4 +1,5 @@
-import { InstagramAdapter, MessengerAdapter } from './meta.adapter';
+import { InstagramAdapter, isInstagramLoginToken, MessengerAdapter } from './meta.adapter';
+import { encryptJson } from '../common/crypto';
 
 const prisma = {} as never;
 
@@ -57,5 +58,30 @@ describe('Meta adapters', () => {
     expect(fb.windowState(hours(30), true, false).can_reply).toBe(false);
     expect(fb.windowState(hours(30), true, true).can_reply).toBe(true);
     expect(fb.windowState(hours(24 * 8), true, true).can_reply).toBe(false);
+  });
+
+  it('uses graph.facebook.com for Unified Login tokens and subscribes the account on test', async () => {
+    expect(isInstagramLoginToken('IGAAxyz')).toBe(true);
+    expect(isInstagramLoginToken('EAAxyz')).toBe(false);
+    const row = { enabled: true, public_config: { account_id: '17841', graph_version: 'v24.0' }, secrets_encrypted: encryptJson({ access_token: 'EAAtest' }) };
+    const db = { channelConnection: { findUnique: async () => row } } as never;
+    const adapter = new InstagramAdapter(db);
+    const calls: string[] = [];
+    const original = global.fetch;
+    global.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      return new Response(JSON.stringify(url.includes('subscribed_apps') ? { success: true } : { id: '17841', username: 'lily' }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      expect(await adapter.testConnection()).toEqual(expect.objectContaining({ username: 'lily' }));
+      expect((await adapter.status()).token_refreshable).toBe(false);
+      expect(await adapter.refreshIfDue(true)).toBeNull();
+    } finally {
+      global.fetch = original;
+    }
+    expect(calls).toEqual([
+      'GET https://graph.facebook.com/v24.0/17841?fields=id,username,name',
+      'POST https://graph.facebook.com/v24.0/17841/subscribed_apps?subscribed_fields=messages,comments',
+    ]);
   });
 });

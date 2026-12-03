@@ -15,6 +15,7 @@ export interface QuoteInput {
   commercial_percent: number;
   rush_percent: number;
   partner_percent: number;
+  referral_percent?: number;
   upfront_percent: number;
 }
 
@@ -37,6 +38,7 @@ export interface QuoteBuilder {
   commercial_range: { min: number; max: number };
   rush_range: { min: number; max: number };
   partner: { name: string; percent: number } | null;
+  referral: { kind: 'discount' | 'reward'; percent: number; code: string; note: string } | null;
   policy_version: number;
   shopify_ready: boolean;
   design_cleared: boolean;

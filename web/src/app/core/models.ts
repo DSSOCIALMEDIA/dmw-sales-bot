@@ -84,6 +84,11 @@ export interface BotSettings {
   portfolio_url?: string;
   reviews_url?: string;
   shop_url?: string;
+  upsell_enabled?: boolean;
+  referral_discount_percent?: number;
+  referral_reward_percent?: number;
+  occasion_reminder_days?: number;
+  checkout_reminder_minutes?: number;
 }
 
 export interface StaffUser {

@@ -282,13 +282,13 @@ export class AiService {
     return new Anthropic({ apiKey: decryptJson<string>(row.key_encrypted), maxRetries: 1, timeout: 45_000 });
   }
 
-  private async callClaude(row: Awaited<ReturnType<AiService['config']>>, system: string, messages: ChatTurn[]) {
+  private async callClaude(row: Awaited<ReturnType<AiService['config']>>, system: string, messages: ChatTurn[], schema: Record<string, unknown> = OUTPUT_SCHEMA) {
     const response = await this.claude(row).messages.create({
       model: row.model,
       max_tokens: 700,
       system,
       messages,
-      output_config: { format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
+      output_config: { format: { type: 'json_schema', schema } },
     });
     return response.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
   }
@@ -318,7 +318,7 @@ export class AiService {
     return new ProviderError(message.slice(0, 200) || 'Gemini could not answer.');
   }
 
-  private async callGemini(row: Awaited<ReturnType<AiService['config']>>, system: string, messages: ChatTurn[]) {
+  private async callGemini(row: Awaited<ReturnType<AiService['config']>>, system: string, messages: ChatTurn[], schema: Record<string, unknown> = OUTPUT_SCHEMA) {
     const contents = messages.map((turn) => ({
       role: turn.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: turn.content }],
@@ -328,10 +328,12 @@ export class AiService {
       contents,
       generationConfig: { maxOutputTokens: 1500, responseMimeType: 'application/json', ...generationConfig },
     });
-    let result = await this.geminiRequest(row, request(system, { responseJsonSchema: GEMINI_SCHEMA }));
+    const written = () => this.geminiRequest(row, request(`${system}\n\nReturn only JSON matching this schema:\n${JSON.stringify(schema)}`, {}));
+    // Phase 13: other schemas (the order reader) use the written form.
+    let result = schema === OUTPUT_SCHEMA ? await this.geminiRequest(row, request(system, { responseJsonSchema: GEMINI_SCHEMA })) : await written();
     // Some models refuse a schema. They can still follow it as written instructions.
-    if (result.status === 400 && !/api key/i.test(result.data.error?.message ?? '')) {
-      result = await this.geminiRequest(row, request(`${system}\n\nReturn only JSON matching this schema:\n${JSON.stringify(OUTPUT_SCHEMA)}`, {}));
+    if (schema === OUTPUT_SCHEMA && result.status === 400 && !/api key/i.test(result.data.error?.message ?? '')) {
+      result = await written();
     }
     if (result.status !== 200) throw this.geminiError(result.status, result.data);
     const text = (result.data.candidates?.[0]?.content?.parts ?? [])
@@ -359,18 +361,18 @@ export class AiService {
     return { status: response.status, data };
   }
 
-  private async callGroq(row: Awaited<ReturnType<AiService['config']>>, system: string, messages: ChatTurn[]) {
+  private async callGroq(row: Awaited<ReturnType<AiService['config']>>, system: string, messages: ChatTurn[], schema: Record<string, unknown> = OUTPUT_SCHEMA) {
     const chat = [{ role: 'system', content: system }, ...messages];
     const base = { messages: chat, max_completion_tokens: 2000, temperature: 0.4 };
     let result = await this.groqRequest(row, {
       ...base,
-      response_format: { type: 'json_schema', json_schema: { name: 'bot_reply', strict: true, schema: OUTPUT_SCHEMA } },
+      response_format: { type: 'json_schema', json_schema: { name: schema === OUTPUT_SCHEMA ? 'bot_reply' : 'reading', strict: true, schema } },
     });
     // Models without schema support still return JSON in JSON mode.
     if (result.status === 400 && !/api key/i.test(result.data.error?.message ?? '')) {
       result = await this.groqRequest(row, {
         ...base,
-        messages: [{ role: 'system', content: `${system}\n\nReturn only JSON matching this schema:\n${JSON.stringify(OUTPUT_SCHEMA)}` }, ...messages],
+        messages: [{ role: 'system', content: `${system}\n\nReturn only JSON matching this schema:\n${JSON.stringify(schema)}` }, ...messages],
         response_format: { type: 'json_object' },
       });
     }
@@ -532,6 +534,24 @@ export class AiService {
       }
     }
     throw new Error(`The AI returned invalid JSON: ${lastError}`);
+  }
+
+  /** Phase 13: reads structured facts from a chat (the order reader). One retry on invalid JSON. */
+  async read<T>(system: string, turns: ChatTurn[], schema: Record<string, unknown>, parse: (value: unknown) => T): Promise<T> {
+    const row = await this.config();
+    let lastError = 'Invalid reading';
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const text =
+        row.provider === 'groq' ? await this.callGroq(row, system, turns, schema)
+        : row.provider === 'gemini' ? await this.callGemini(row, system, turns, schema)
+        : await this.callClaude(row, system, turns, schema);
+      try {
+        return parse(JSON.parse(text.replace(/<think>[\s\S]*?<\/think>/g, '').trim()));
+      } catch (error) {
+        lastError = error instanceof Error ? error.message.slice(0, 200) : lastError;
+      }
+    }
+    throw new Error(`The AI returned an invalid reading: ${lastError}`);
   }
 
   async recordFailure(error: unknown) {

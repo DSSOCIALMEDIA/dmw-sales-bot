@@ -46,6 +46,41 @@ const DRAFT_STATUS = `query dmwDraftStatus($id: ID!) {
   }
 }`;
 
+// Phase 9: merch and prints. Prices are always read from Shopify (PDF Phase 2 guard rail).
+const PRODUCT_BY_HANDLE = `query dmwProduct($q: String!) {
+  shop { currencyCode }
+  products(first: 1, query: $q) {
+    nodes {
+      id title handle onlineStoreUrl status
+      featuredMedia { preview { image { url } } }
+      variants(first: 30) { nodes { id title price availableForSale } }
+    }
+  }
+}`;
+
+const VARIANTS = `query dmwVariants($ids: [ID!]!) {
+  shop { currencyCode }
+  nodes(ids: $ids) { ... on ProductVariant { id title price availableForSale product { title status } } }
+}`;
+
+export interface ShopifyProductInfo {
+  product_id: string;
+  title: string;
+  handle: string;
+  url: string | null;
+  image_url: string | null;
+  currency: string;
+  active: boolean;
+  variants: { id: string; title: string; price: number; available: boolean }[];
+}
+
+export interface VariantPrice {
+  price: number;
+  currency: string;
+  title: string;
+  available: boolean;
+}
+
 /**
  * Shopify Admin GraphQL. Apps made in the Dev Dashboard (2026) use a Client ID and secret,
  * swapped for a token that lasts about 24 hours. Older store apps can paste a shpat_ token instead.
@@ -162,7 +197,7 @@ export class ShopifyService {
       throw new ShopifyError('Shopify could not be reached.');
     }
     const body = (await response.json().catch(() => ({}))) as { data?: T; errors?: { message: string }[] | string };
-    if (response.status === 401 || response.status === 403) throw new ShopifyError('Shopify rejected the access. Check the app scopes (write_draft_orders, read_orders).');
+    if (response.status === 401 || response.status === 403) throw new ShopifyError('Shopify rejected the access. Check the app scopes (write_draft_orders, read_orders, read_products).');
     if (!response.ok || !body.data) {
       const message = Array.isArray(body.errors) ? body.errors.map((item) => item.message).join('; ') : body.errors;
       throw new ShopifyError(`Shopify: ${(message ?? `status ${response.status}`).slice(0, 200)}`);
@@ -238,6 +273,62 @@ export class ShopifyService {
       amount: order ? Number(order.totalReceivedSet.presentmentMoney.amount) : null,
       currency: order?.totalReceivedSet.presentmentMoney.currencyCode ?? null,
     };
+  }
+
+  /** The store address used for cart links, such as your-store.myshopify.com. */
+  async storeDomain() {
+    const row = await this.config();
+    return this.isReady(row) ? row.shop_domain : '';
+  }
+
+  /** One product by its handle, with every variant and its Shopify price. */
+  async findProduct(handle: string): Promise<ShopifyProductInfo> {
+    const data = await this.remember(() =>
+      this.graphql<{
+        shop: { currencyCode: string };
+        products: {
+          nodes: {
+            id: string;
+            title: string;
+            handle: string;
+            onlineStoreUrl: string | null;
+            status: string;
+            featuredMedia: { preview: { image: { url: string } | null } | null } | null;
+            variants: { nodes: { id: string; title: string; price: string; availableForSale: boolean }[] };
+          }[];
+        };
+      }>(PRODUCT_BY_HANDLE, { q: `handle:${JSON.stringify(handle)}` }),
+    );
+    const product = data.products.nodes.find((item) => item.handle === handle) ?? data.products.nodes[0];
+    if (!product || product.handle !== handle) throw new ShopifyError('No Shopify product has this link. Copy the product link from your store.');
+    return {
+      product_id: product.id,
+      title: product.title,
+      handle: product.handle,
+      url: product.onlineStoreUrl,
+      image_url: product.featuredMedia?.preview?.image?.url ?? null,
+      currency: data.shop.currencyCode,
+      active: product.status === 'ACTIVE',
+      variants: product.variants.nodes.map((variant) => ({ id: variant.id, title: variant.title, price: Number(variant.price), available: variant.availableForSale })),
+    };
+  }
+
+  /** Current Shopify prices for saved variants. A variant that was deleted is missing from the result. */
+  async variantPrices(ids: string[]) {
+    const result = new Map<string, VariantPrice>();
+    if (!ids.length) return result;
+    const data = await this.remember(() =>
+      this.graphql<{
+        shop: { currencyCode: string };
+        nodes: ({ id: string; title: string; price: string; availableForSale: boolean; product: { title: string; status: string } } | null)[];
+      }>(VARIANTS, { ids }),
+    );
+    for (const node of data.nodes) {
+      if (node?.id) {
+        result.set(node.id, { price: Number(node.price), currency: data.shop.currencyCode, title: node.title, available: node.availableForSale && node.product.status === 'ACTIVE' });
+      }
+    }
+    return result;
   }
 
   /** Webhooks are signed with the app's client secret. */

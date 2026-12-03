@@ -7,10 +7,11 @@ import { CHANNELS, LeadDetail, LeadsApi, STAGES } from '../core/leads-api';
 import { DesignReports } from './design-reports';
 import { QuotePanel } from './quote-panel';
 import { FollowupPanel } from './followup-panel';
+import { GrowthPanel } from './growth-panel';
 
 @Component({
   selector: 'app-lead-panel',
-  imports: [FormsModule, DatePipe, DesignReports, QuotePanel, FollowupPanel],
+  imports: [FormsModule, DatePipe, DesignReports, QuotePanel, FollowupPanel, GrowthPanel],
   template: `
     @if (lead(); as l) {
       <div class="panel-stack">
@@ -76,6 +77,7 @@ import { FollowupPanel } from './followup-panel';
         <app-quote-panel [lead]="l" />
 
         <app-followup-panel [lead]="l" />
+        <app-growth-panel [lead]="l" />
 
         <section class="panel-section">
           <h3>Source</h3>

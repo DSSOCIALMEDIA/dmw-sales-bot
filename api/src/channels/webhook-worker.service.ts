@@ -7,6 +7,11 @@ import { ChannelRegistry } from './channel-registry.service';
 
 const MAX_ATTEMPTS = 5;
 const STALE_MS = 5 * 60 * 1000;
+// Raw payloads hold client message text, so they are not kept for ever (PDF section 14: PII minimisation).
+export const DONE_KEEP_DAYS = 14;
+export const FAILED_KEEP_DAYS = 30;
+const PURGE_EVERY_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Saves first, answers Meta at once, then works outside the request.
@@ -18,6 +23,7 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private running = false;
   private again = false;
   private timer?: NodeJS.Timeout;
+  private lastPurge = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -87,7 +93,26 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
         await this.fail(event.id, event.channel, event.attempts, error);
       }
     }
+    await this.purgeOld().catch((error: unknown) => this.logger.warn(`Webhook clean-up failed: ${error instanceof Error ? error.message : 'unknown'}`));
     await this.scheduleNext();
+  }
+
+  /**
+   * Deletes old finished events, at most once a day. It runs only after real work,
+   * so it never wakes an idle Neon database by itself.
+   */
+  private async purgeOld(now = Date.now()) {
+    if (now - this.lastPurge < PURGE_EVERY_MS) return;
+    this.lastPurge = now;
+    const { count } = await this.prisma.webhookEvent.deleteMany({
+      where: {
+        OR: [
+          { status: WebhookStatus.DONE, processed_at: { lt: new Date(now - DONE_KEEP_DAYS * DAY_MS) } },
+          { status: WebhookStatus.FAILED, received_at: { lt: new Date(now - FAILED_KEEP_DAYS * DAY_MS) } },
+        ],
+      },
+    });
+    if (count) this.logger.log(`Removed ${count} old webhook events.`);
   }
 
   private adapter(channel: Channel) {

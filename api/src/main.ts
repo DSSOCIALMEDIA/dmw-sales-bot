@@ -3,7 +3,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import type { NextFunction, Request, Response } from 'express';
-import helmet from 'helmet';
+import { securityHeaders } from './common/security-headers';
 import { AppModule } from './app.module';
 import { DevErrorFilter } from './common/dev-error.filter';
 import { env } from './common/env';
@@ -13,25 +13,10 @@ async function bootstrap() {
     rawBody: true, // Webhook signatures are checked against the exact bytes.
   });
   app.set('trust proxy', 1); // Render sits in front of the API.
-  app.use(
-    helmet({
-      contentSecurityPolicy: {
-        directives: {
-          defaultSrc: ["'self'"],
-          // Previews and proofs are shown from blob: links made in the browser.
-          imgSrc: ["'self'", 'data:', 'blob:'],
-          styleSrc: ["'self'", "'unsafe-inline'"],
-          fontSrc: ["'self'", 'data:'],
-          connectSrc: ["'self'", 'wss:', 'ws:'],
-          scriptSrc: ["'self'"],
-          objectSrc: ["'none'"],
-          frameAncestors: ["'none'"],
-          upgradeInsecureRequests: null,
-        },
-      },
-    }),
-  );
+  app.use(securityHeaders()); // Pages cannot be framed, except the chat on the shops in WIDGET_ORIGINS.
   serveDashboard(app);
+  // Cloudflare Tunnel and Render forward requests: trust the forwarded client address, so rate limits count each client.
+  app.set('trust proxy', process.env.TRUST_PROXY ?? 'loopback, uniquelocal');
   app.setGlobalPrefix('api');
   app.useGlobalFilters(new DevErrorFilter(app.getHttpAdapter()));
   app.enableCors({

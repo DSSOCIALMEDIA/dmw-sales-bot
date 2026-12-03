@@ -60,6 +60,19 @@ import { SettingsApi } from '../../core/settings-api';
           </div>
         </section>
 
+        <section class="card">
+          <div class="card-header"><div><h2>Growth</h2><p>Merch and prints, referral codes, occasion and cart reminders. Prices always come from Shopify.</p></div></div>
+          <div class="card-body form-grid">
+            <label class="field"><span>Friend's referral discount (percent)</span><input class="input" type="number" min="0" max="50" name="refDiscount" [ngModel]="s.referral_discount_percent ?? 10" (ngModelChange)="s.referral_discount_percent = $event" /></label>
+            <label class="field"><span>Referrer's reward on next order (percent)</span><input class="input" type="number" min="0" max="50" name="refReward" [ngModel]="s.referral_reward_percent ?? 10" (ngModelChange)="s.referral_reward_percent = $event" /></label>
+            <label class="field"><span>Occasion reminder (days before)</span><input class="input" type="number" min="7" max="60" name="occDays" [ngModel]="s.occasion_reminder_days ?? 21" (ngModelChange)="s.occasion_reminder_days = $event" /></label>
+            <label class="field"><span>Cart reminder after (minutes)</span><input class="input" type="number" min="30" max="1440" name="cartMin" [ngModel]="s.checkout_reminder_minutes ?? 60" (ngModelChange)="s.checkout_reminder_minutes = $event" /></label>
+          </div>
+          <div class="card-body">
+            <label class="row"><input type="checkbox" name="upsell" [ngModel]="s.upsell_enabled !== false" (ngModelChange)="s.upsell_enabled = $event" /> Show merch and prints on the client's page after delivery.</label>
+          </div>
+        </section>
+
         @if (errors().length) {
           <div class="alert alert-danger" role="alert">
             <span class="icon" aria-hidden="true">error</span>

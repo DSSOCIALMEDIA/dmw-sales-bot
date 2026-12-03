@@ -7,3 +7,9 @@ dist/
 .angular/
 *.log
 setup-*.js
+tools/cloudflared.exe
+tools/ngrok.exe
+tools/ngrok.zip
+tools/ngrok-ready.txt
+.tunnel-url
+tunnel.log

@@ -25,6 +25,14 @@ describe('payment checks (PDF section 10)', () => {
     expect(ok(paymentChecks({ amount: null, currency: null, paid_on: null, reference: null }, expected, 'x', { screenshot: false, reference: false }), 'amount')).toBe(false);
   });
 
+  it('adds the look-alike hint only when it is switched on, and flags a match', () => {
+    const base = { amount: 14000, currency: 'PKR', paid_on: '2026-11-19', reference: 'TX123' };
+    const off = paymentChecks(base, expected, '2026-11-19', { screenshot: false, reference: false });
+    expect(off.some((check) => check.key === 'similar_screenshot')).toBe(false);
+    expect(ok(paymentChecks(base, expected, '2026-11-19', { screenshot: false, reference: false, similar: false }), 'similar_screenshot')).toBe(true);
+    expect(ok(paymentChecks(base, expected, '2026-11-19', { screenshot: false, reference: false, similar: true }), 'similar_screenshot')).toBe(false);
+  });
+
   it('uses the client time zone for today', () => {
     const lateEvening = new Date('2026-11-19T20:30:00Z');
     expect(localDate('Asia/Karachi', lateEvening)).toBe('2026-11-20');

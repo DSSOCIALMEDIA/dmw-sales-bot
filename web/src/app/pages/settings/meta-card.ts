@@ -30,7 +30,7 @@ interface MetaStatus {
       <div class="card-header">
         <div>
           <h2>{{ name() === 'instagram' ? 'Instagram' : 'Facebook Messenger' }}</h2>
-          <p>{{ name() === 'instagram' ? 'Instagram API with Instagram Login. Professional account needed.' : 'Messenger Platform with a Page access token.' }}</p>
+          <p>{{ name() === 'instagram' ? 'Instagram API with Unified Login (EAA token) or Instagram Login (IG token). Professional account needed. App secret: App settings, Basic.' : 'Messenger Platform with a Page access token.' }}</p>
         </div>
         @if (status()?.enabled) {
           <span class="chip chip-success"><span class="icon" aria-hidden="true">check_circle</span>Connected</span>

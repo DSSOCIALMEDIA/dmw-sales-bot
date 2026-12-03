@@ -31,6 +31,7 @@ import type { QuoteInput } from './quote-math';
 import { QuotesService } from './quotes.service';
 import type { ProofInput, SendQuoteInput } from './quotes.service';
 import { ShopifyService } from './shopify.service';
+import { GrowthService } from '../growth/growth.service';
 import type { ShopifySettingsInput } from './shopify.service';
 
 const quoteInput = z.object({
@@ -44,6 +45,7 @@ const quoteInput = z.object({
   commercial_percent: z.number().min(0).max(500),
   rush_percent: z.number().min(0).max(500),
   partner_percent: z.number().min(0).max(100),
+  referral_percent: z.number().min(0).max(50).default(0),
   upfront_percent: z.number().int().min(1).max(100),
 });
 const sendSchema = quoteInput.extend({
@@ -219,6 +221,7 @@ export class ShopifyWebhookController {
   constructor(
     private readonly shopify: ShopifyService,
     private readonly quotes: QuotesService,
+    private readonly growth: GrowthService,
   ) {}
 
   @Public()
@@ -232,6 +235,9 @@ export class ShopifyWebhookController {
   ) {
     if (!(await this.shopify.verifyWebhook(request.rawBody, signature))) throw new UnauthorizedException('Bad signature.');
     if (topic === 'orders/paid') await this.quotes.onShopifyPaid(request.body as never);
+    // Phase 9: carts for the 1 hour reminder, and merch orders from the Buy button.
+    if (topic === 'checkouts/create' || topic === 'checkouts/update') await this.growth.onCheckout(request.body as never);
+    if (topic === 'orders/create' || topic === 'orders/paid') await this.growth.onShopifyOrder(request.body as never);
     return { ok: true };
   }
 }

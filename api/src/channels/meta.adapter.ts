@@ -67,11 +67,16 @@ interface MetaPayload {
 abstract class MetaAdapter implements ChannelAdapter {
   abstract readonly channel: Channel;
   abstract readonly label: string;
-  protected abstract readonly host: string;
   protected abstract readonly defaultVersion: string;
   protected abstract readonly object: string;
-  /** Instagram user tokens last 60 days and must be refreshed. Page tokens do not. */
-  protected abstract readonly refreshable: boolean;
+  /** The Graph host for this token. */
+  protected abstract hostFor(token: string): string;
+  /** Instagram user tokens last 60 days and must be refreshed. Page and system user tokens do not. */
+  protected abstract isRefreshable(token: string | undefined): boolean;
+  /** Unified Login tokens need each account subscribed to the app's webhooks once. */
+  protected needsSubscribe(_token: string): boolean {
+    return false;
+  }
 
   constructor(protected readonly prisma: PrismaService) {}
 
@@ -82,6 +87,42 @@ abstract class MetaAdapter implements ChannelAdapter {
       config: (row?.public_config ?? {}) as MetaPublic,
       secrets: row?.secrets_encrypted ? decryptJson<MetaSecrets>(row.secrets_encrypted) : ({} as MetaSecrets),
     };
+  }
+
+  /**
+   * Phase 11: the account to send from. A connected account (Brands page) has its own token and ID.
+   * Without one, the main account from Settings, Channels is used, as before.
+   */
+  protected async credentials(accountId?: string | null) {
+    const { row, config, secrets } = await this.connection();
+    const version = config.graph_version || this.defaultVersion;
+    if (!accountId) {
+      return { enabled: Boolean(row?.enabled), external_id: config.account_id ?? '', token: secrets.access_token ?? '', version, label: this.label };
+    }
+    const account = await this.prisma.channelAccount.findUnique({ where: { id: accountId } });
+    if (!account || account.channel !== this.channel) throw new BadRequestException('This account is no longer connected.');
+    const accountSecrets = decryptJson<{ access_token?: string }>(account.secrets_encrypted);
+    return { enabled: account.enabled && Boolean(row?.enabled), external_id: account.external_id, token: accountSecrets.access_token ?? '', version, label: `${this.label} (${account.label})` };
+  }
+
+  /** Phase 11: checks a new account's token, and turns on its messages for Unified Login tokens. */
+  async checkAccount(externalId: string, token: string) {
+    const { config } = await this.connection();
+    const fields = this.channel === Channel.INSTAGRAM ? 'id,username,name' : 'id,name';
+    const account = await this.graph<{ id?: string; name?: string; username?: string }>(`${encodeURIComponent(externalId)}?fields=${fields}`, token, config.graph_version);
+    if (this.channel === Channel.INSTAGRAM && this.needsSubscribe(token)) {
+      await this.graph(`${encodeURIComponent(externalId)}/subscribed_apps?subscribed_fields=messages,comments`, token, config.graph_version, { method: 'POST' });
+    }
+    if (this.channel === Channel.MESSENGER) {
+      await this.graph(`${encodeURIComponent(externalId)}/subscribed_apps?subscribed_fields=messages,messaging_postbacks,message_reads,message_deliveries`, token, config.graph_version, { method: 'POST' });
+    }
+    return account;
+  }
+
+  /** Phase 11: Graph calls for the Brands page (connect with Instagram). */
+  async graphCall<T>(path: string, token: string, init?: RequestInit) {
+    const { config } = await this.connection();
+    return this.graph<T>(path, token, config.graph_version, init);
   }
 
   async status() {
@@ -96,7 +137,7 @@ abstract class MetaAdapter implements ChannelAdapter {
       has_access_token: Boolean(secrets.access_token),
       has_app_secret: Boolean(secrets.app_secret),
       has_verify_token: Boolean(secrets.verify_token),
-      token_refreshable: this.refreshable,
+      token_refreshable: this.isRefreshable(secrets.access_token),
       token_expires_at: expires,
       token_days_left: expires ? Math.floor((expires.getTime() - Date.now()) / DAY_MS) : null,
       last_webhook_at: row?.last_webhook_at ?? null,
@@ -159,6 +200,7 @@ abstract class MetaAdapter implements ChannelAdapter {
           if (!client) continue;
           events.push({
             type: 'message',
+            account: own,
             channel_message_id: message.mid,
             from: client,
             text: message.text,
@@ -173,6 +215,7 @@ abstract class MetaAdapter implements ChannelAdapter {
         if (item.postback && item.sender?.id) {
           events.push({
             type: 'message',
+            account: own,
             channel_message_id: item.postback.mid ?? `postback:${item.sender.id}:${at.getTime()}`,
             from: item.sender.id,
             text: item.postback.title ?? item.postback.payload,
@@ -190,6 +233,7 @@ abstract class MetaAdapter implements ChannelAdapter {
         if (change.field !== 'comments' || !value?.id || !value.from?.id || value.from.id === own) continue;
         events.push({
           type: 'message',
+          account: own,
           channel_message_id: `comment:${value.id}`,
           from: value.from.id,
           name: value.from.username,
@@ -233,14 +277,15 @@ abstract class MetaAdapter implements ChannelAdapter {
   }
 
   async send(to: string, message: OutboundMessage, options: SendOptions = {}) {
-    if (message.kind !== 'text') throw new BadRequestException(`Templates are for WhatsApp only.`);
-    const { row, config, secrets } = await this.connection();
-    if (!row?.enabled || !config.account_id || !secrets.access_token) {
-      throw new BadRequestException(`${this.label} is not connected. Open Settings, Channels.`);
+    if (message.kind === 'template') throw new BadRequestException(`Templates are for WhatsApp only.`);
+    if (message.kind === 'image' && options.comment_id) throw new BadRequestException('A picture cannot be the private reply to a comment.');
+    const from = await this.credentials(options.account_id);
+    if (!from.enabled || !from.external_id || !from.token) {
+      throw new BadRequestException(`${from.label} is not connected or is turned off. Open Settings, Channels or Brands.`);
     }
     const body: Record<string, unknown> = {
       recipient: options.comment_id ? { comment_id: options.comment_id } : { id: to },
-      message: { text: message.text.slice(0, 1000) },
+      message: message.kind === 'image' ? { attachment: { type: 'image', payload: { url: message.url } } } : { text: message.text.slice(0, 1000) },
     };
     if (this.channel === Channel.MESSENGER && !options.comment_id) {
       body['messaging_type'] = options.human ? 'MESSAGE_TAG' : 'RESPONSE';
@@ -248,7 +293,7 @@ abstract class MetaAdapter implements ChannelAdapter {
     } else if (options.human && !options.comment_id) {
       body['tag'] = 'HUMAN_AGENT';
     }
-    const result = await this.graph<{ message_id?: string }>(`${config.account_id}/messages`, secrets.access_token, config.graph_version, {
+    const result = await this.graph<{ message_id?: string }>(`${from.external_id}/messages`, from.token, from.version, {
       method: 'POST',
       body: JSON.stringify(body),
       headers: { 'Content-Type': 'application/json' },
@@ -258,15 +303,15 @@ abstract class MetaAdapter implements ChannelAdapter {
   }
 
   /** Best effort: the client's name for the inbox. */
-  async profileName(id: string): Promise<string | undefined> {
+  async profileName(id: string, accountId?: string | null): Promise<string | undefined> {
     try {
-      const { config, secrets } = await this.connection();
-      if (!secrets.access_token) return undefined;
+      const from = await this.credentials(accountId);
+      if (!from.token) return undefined;
       const fields = this.channel === Channel.INSTAGRAM ? 'name,username' : 'first_name,last_name';
       const p = await this.graph<{ name?: string; username?: string; first_name?: string; last_name?: string }>(
         `${encodeURIComponent(id)}?fields=${fields}`,
-        secrets.access_token,
-        config.graph_version,
+        from.token,
+        from.version,
       );
       return p.name || p.username || [p.first_name, p.last_name].filter(Boolean).join(' ') || undefined;
     } catch {
@@ -296,14 +341,22 @@ abstract class MetaAdapter implements ChannelAdapter {
     const { config, secrets } = await this.connection();
     if (!config.account_id || !secrets.access_token) throw new BadRequestException('Save the account ID and access token first.');
     const fields = this.channel === Channel.INSTAGRAM ? 'id,username,name' : 'id,name';
-    return this.graph<{ id?: string; name?: string; username?: string }>(`${config.account_id}?fields=${fields}`, secrets.access_token, config.graph_version);
+    const account = await this.graph<{ id?: string; name?: string; username?: string }>(`${config.account_id}?fields=${fields}`, secrets.access_token, config.graph_version);
+    if (this.needsSubscribe(secrets.access_token)) {
+      try {
+        await this.graph(`${config.account_id}/subscribed_apps?subscribed_fields=messages,comments`, secrets.access_token, config.graph_version, { method: 'POST' });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'unknown error';
+        throw new BadGatewayException(`Connected as ${account.username ?? account.name ?? account.id}, but turning on messages failed: ${message}`);
+      }
+    }
+    return account;
   }
 
   /** Instagram tokens: refreshed when 10 days are left, or one day after a new token was pasted. */
   async refreshIfDue(force = false) {
-    if (!this.refreshable) return null;
     const { row, config, secrets } = await this.connection();
-    if (!row || !secrets.access_token) return null;
+    if (!row || !secrets.access_token || !this.isRefreshable(secrets.access_token)) return null;
     const expires = config.token_expires_at ? new Date(config.token_expires_at).getTime() : null;
     const saved = config.token_saved_at ? new Date(config.token_saved_at).getTime() : 0;
     const due = force || (expires ? expires - Date.now() < REFRESH_BEFORE_MS : Date.now() - saved > DAY_MS);
@@ -340,7 +393,7 @@ abstract class MetaAdapter implements ChannelAdapter {
   protected async graph<T>(path: string, token: string, version: string | undefined, init: RequestInit = {}): Promise<T> {
     let response: Response;
     try {
-      response = await fetch(`${this.host}/${version || this.defaultVersion}/${path}`, {
+      response = await fetch(`${this.hostFor(token)}/${version || this.defaultVersion}/${path}`, {
         ...init,
         headers: { ...init.headers, Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(15_000),
@@ -354,15 +407,33 @@ abstract class MetaAdapter implements ChannelAdapter {
   }
 }
 
-/** Instagram API with Instagram Login (graph.instagram.com, Instagram user token). */
+/** True for an Instagram Login user token (starts with IG). Unified Login system user tokens start with EAA. */
+export function isInstagramLoginToken(token: string | undefined): boolean {
+  return /^IG/.test((token ?? '').trim());
+}
+
+/**
+ * Instagram. Two kinds of token work:
+ * Instagram Login (IG... token, graph.instagram.com, refreshed every 60 days) and
+ * Unified Login (EAA... system user token, graph.facebook.com, no refresh, account subscribed on Test).
+ */
 @Injectable()
 export class InstagramAdapter extends MetaAdapter {
   readonly channel = Channel.INSTAGRAM;
   readonly label = 'Instagram';
-  protected readonly host = process.env.INSTAGRAM_API_BASE ?? 'https://graph.instagram.com';
   protected readonly defaultVersion = 'v24.0';
   protected readonly object = 'instagram';
-  protected readonly refreshable = true;
+  protected hostFor(token: string) {
+    return isInstagramLoginToken(token)
+      ? (process.env.INSTAGRAM_API_BASE ?? 'https://graph.instagram.com')
+      : (process.env.GRAPH_API_BASE ?? 'https://graph.facebook.com');
+  }
+  protected isRefreshable(token: string | undefined) {
+    return isInstagramLoginToken(token);
+  }
+  protected needsSubscribe(token: string) {
+    return !isInstagramLoginToken(token);
+  }
 }
 
 /** Messenger Platform (graph.facebook.com, Page access token). */
@@ -370,10 +441,14 @@ export class InstagramAdapter extends MetaAdapter {
 export class MessengerAdapter extends MetaAdapter {
   readonly channel = Channel.MESSENGER;
   readonly label = 'Messenger';
-  protected readonly host = process.env.GRAPH_API_BASE ?? 'https://graph.facebook.com';
   protected readonly defaultVersion = 'v24.0';
   protected readonly object = 'page';
-  protected readonly refreshable = false;
+  protected hostFor() {
+    return process.env.GRAPH_API_BASE ?? 'https://graph.facebook.com';
+  }
+  protected isRefreshable() {
+    return false;
+  }
 }
 
 /** Checks the Instagram token once a day so it never expires. */

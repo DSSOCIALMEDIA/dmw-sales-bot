@@ -37,6 +37,7 @@ import {
   VisitorAuth,
 } from '../bot/bot.controllers';
 import { BotService } from '../bot/bot.service';
+import { WidgetController } from '../bot/widget.controller';
 import { DesignController } from '../design-analyst/design.controller';
 import { DesignAnalystService } from '../design-analyst/design-analyst.service';
 import {
@@ -52,6 +53,32 @@ import { FollowupsService } from '../followups/followups.service';
 import { ShopifyService } from '../quotes/shopify.service';
 import { ProductionController, PublicProductionController } from '../production/production.controller';
 import { ProductionService } from '../production/production.service';
+import { GrowthController, LeadGrowthController, PublicGrowthController } from '../growth/growth.controller';
+import { GrowthService } from '../growth/growth.service';
+import { CampaignsController, PublicCampaignController } from '../campaigns/campaigns.controller';
+import { CampaignsService } from '../campaigns/campaigns.service';
+import { BrandsController, PublicConnectController } from '../brands/brands.controller';
+import { BrandsService } from '../brands/brands.service';
+import { CatalogController, CodOrdersController, PublicCatalogController } from '../catalog/catalog.controller';
+import { CatalogService } from '../catalog/catalog.service';
+import { CodOrdersService } from '../catalog/cod-orders.service';
+import { AudienceController } from '../audience/audience.controller';
+import { AudienceService } from '../audience/audience.service';
+import { ProspectsController } from '../prospects/prospects.controller';
+import { ProspectsService } from '../prospects/prospects.service';
+import { PlatformsController, PlatformWebhookController } from '../platforms/platforms.controller';
+import { PlatformsService } from '../platforms/platforms.service';
+import { ClientRequestsService } from '../hub/client-requests.service';
+import { ConnectorsService } from '../hub/connectors.service';
+import { ListingsService } from '../hub/listings.service';
+import {
+  ClientRequestsController,
+  ConnectorsController,
+  ListingsController,
+  PublicConnectorsController,
+  PublicRequestsController,
+  ReplyDraftsController,
+} from '../hub/hub.controllers';
 import { KnowledgeService } from '../bot/knowledge.service';
 import { CurrentUser, Public, Roles } from '../auth/auth.decorators';
 import type { AuthUser } from '../auth/auth.decorators';
@@ -80,6 +107,7 @@ const listSchema = z.object({
   unread: flag,
   handover: flag,
   q: z.string().trim().max(100).optional(),
+  brand_id: z.string().uuid().optional(),
   take: z.coerce.number().int().min(1).max(200).default(100),
 });
 
@@ -432,15 +460,46 @@ function metaChannel(name: string) {
     PublicProductionController,
     LeadsController,
     PublicChatController,
+    WidgetController,
     PublicLeadsController,
     WhatsAppWebhookController,
     InstagramWebhookController,
     MessengerWebhookController,
     TrainingController,
     AnalyticsController,
+    GrowthController,
+    LeadGrowthController,
+    PublicGrowthController,
+    CampaignsController,
+    PublicCampaignController,
+    BrandsController,
+    PublicConnectController,
+    CatalogController,
+    CodOrdersController,
+    PublicCatalogController,
+    AudienceController,
+    ProspectsController,
+    PlatformsController,
+    PlatformWebhookController,
+    ConnectorsController,
+    ReplyDraftsController,
+    PublicConnectorsController,
+    ListingsController,
+    ClientRequestsController,
+    PublicRequestsController,
   ],
   providers: [
     LeadsService,
+    CampaignsService,
+    BrandsService,
+    CatalogService,
+    CodOrdersService,
+    AudienceService,
+    ProspectsService,
+    PlatformsService,
+    ConnectorsService,
+    ListingsService,
+    ClientRequestsService,
     WhatsAppAdapter,
     InstagramAdapter,
     MessengerAdapter,
@@ -456,6 +515,7 @@ function metaChannel(name: string) {
     BotService,
     ShopifyService,
     ProductionService,
+    GrowthService,
     QuotesService,
     FollowupsService,
     VisitorAuth,

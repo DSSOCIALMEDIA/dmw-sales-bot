@@ -106,7 +106,7 @@ export class Shell {
   private readonly settings = inject(LeadsApi);
   private readonly http = inject(HttpClient);
   /** The newest API this dashboard expects. If the API reports less, an old API window is still running. */
-  private static readonly BUILD = 8;
+  private static readonly BUILD = 17;
   readonly oldApi = signal(false);
   private readonly whatsappLive = signal(false);
   private readonly instagramLive = signal(false);

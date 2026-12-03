@@ -280,3 +280,44 @@ app-shopify-card { display: block; margin-top: 16px; }
 .analytics-grid > .card { align-self: start; }
 .old-api { margin-bottom: 16px; }
 .danger-zone { border-top: 1px solid var(--danger-bg); }
+
+/* Phase 9: growth */
+.offer-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; margin: 12px 0; }
+.offer-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-card, 12px); background: var(--white); }
+.offer-card canvas, .offer-card img { width: 100%; height: auto; aspect-ratio: auto; border-radius: var(--radius-control); background: var(--surface); }
+.found-product { display: flex; gap: 16px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-card, 12px); }
+.found-product img { width: 96px; height: 96px; object-fit: cover; border-radius: var(--radius-control); }
+.product-row { display: flex; gap: 16px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+.product-row:first-child { border-top: 0; }
+.product-thumb { width: 120px; height: 120px; object-fit: cover; border: 1px solid var(--line); border-radius: var(--radius-control); }
+.mockup-editor { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 16px; padding: 12px; border: 1px dashed var(--line); border-radius: var(--radius-card, 12px); background: var(--surface); }
+.mockup-editor canvas { width: 100%; height: auto; border-radius: var(--radius-control); background: var(--white); }
+.file-btn { position: relative; overflow: hidden; cursor: pointer; }
+.file-btn input[type='file'] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.occasion-form { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 8px; }
+.occasion-form input[name='label'] { grid-column: 1 / -1; }
+.grow { flex: 1 1 auto; min-width: 0; }
+.row.wrap { flex-wrap: wrap; }
+.page-tools { margin: 12px 0; }
+.inline-field { max-width: 220px; }
+@media (max-width: 700px) {
+  .mockup-editor { grid-template-columns: 1fr; }
+  .product-row { flex-direction: column-reverse; }
+}
+
+/* Phase 10: campaigns */
+.campaign-block { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.campaign-block h3 { font-size: 15px; margin: 0; }
+.campaign-products { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.campaign-products li { display: flex; align-items: center; gap: 10px; }
+.campaign-noimg { width: 40px; height: 40px; flex: none; border-radius: var(--radius-control); background: var(--surface-2); }
+.campaign-products img { flex: none; width: 40px; height: 40px; object-fit: cover; border-radius: var(--radius-control); border: 1px solid var(--line); }
+.campaign-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.campaign-images figure { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.campaign-images img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-card, 12px); border: 1px solid var(--line); background: var(--surface-2); }
+.campaign-images figcaption { font-size: 13px; color: var(--ink-muted); }
+.bubble-picture { display: block; max-width: 220px; width: 100%; border-radius: 10px; margin-bottom: 6px; }
+
+
+/* Close button when the chat is shown inside a shop page (widget.js). */
+.embed-close { margin-left: auto; }

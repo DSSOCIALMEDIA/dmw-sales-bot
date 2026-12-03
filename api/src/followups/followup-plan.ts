@@ -91,7 +91,16 @@ export const TOUCH_LABEL: Record<string, string> = {
   merch: 'Merch upsell',
   referral: 'Referral code',
   repeat: 'Repeat offer',
+  checkout: 'Cart reminder',
+  occasion: 'Occasion reminder',
+  referral_thanks: 'Referral reward',
 };
+
+/**
+ * Phase 9: touches that do not belong to a lead stage. They are planned by the growth engine,
+ * keep their own reference (ref_id), and are not cancelled when a new stage plan starts.
+ */
+export const GROWTH_STAGES = ['CHECKOUT', 'OCCASION', 'REFERRAL'];
 
 /** Minutes after midnight for "HH:MM". */
 function minutes(clock: string) {
@@ -311,14 +320,34 @@ const TEXT: Record<string, Record<Lang, string>> = {
     ur: 'امید ہے آپ کو آرٹ ورک پسند آیا! کیا آپ ایک مختصر ریویو دے دیں گے؟ {reviews}',
   },
   merch: {
-    en: 'Your artwork can also be printed on mugs, shirts and frames: {shop}',
-    'ur-Latn': 'Aap ka artwork mugs, shirts aur frames par bhi print ho sakta hai: {shop}',
-    ur: 'آپ کا آرٹ ورک مگ، شرٹ اور فریم پر بھی پرنٹ ہو سکتا ہے: {shop}',
+    en: 'Your artwork can also be printed on mugs, shirts, posters and frames. See how it looks and the prices here: {merch}',
+    'ur-Latn': 'Aap ka artwork mugs, shirts, posters aur frames par bhi print ho sakta hai. Yahan dekhiye kaisa lagega aur qeemat: {merch}',
+    ur: 'آپ کا آرٹ ورک مگ، شرٹ، پوسٹر اور فریم پر بھی پرنٹ ہو سکتا ہے۔ یہاں دیکھیں کیسا لگے گا اور قیمت: {merch}',
   },
   referral: {
+    en: 'Know someone who would love custom artwork? Share your code {ref}. They get {ref_discount} off their first order, and you get {ref_reward} off your next one.',
+    'ur-Latn': 'Kisi ko custom artwork pasand aayega? Apna code {ref} share karein. Unhein pehle order par {ref_discount} discount milega, aur aap ko agle order par {ref_reward}.',
+    ur: 'کسی کو کسٹم آرٹ ورک پسند آئے گا؟ اپنا کوڈ {ref} شیئر کریں۔ انہیں پہلے آرڈر پر {ref_discount} رعایت ملے گی، اور آپ کو اگلے آرڈر پر {ref_reward}۔',
+  },
+  referral_plain: {
     en: 'Know someone who would love custom artwork? Share your code {ref}. When they order, they just mention it.',
     'ur-Latn': 'Kisi ko custom artwork pasand aayega? Apna code {ref} share karein. Order karte waqt woh bas yeh code bata dein.',
     ur: 'کسی کو کسٹم آرٹ ورک پسند آئے گا؟ اپنا کوڈ {ref} شیئر کریں۔ آرڈر کرتے وقت وہ بس یہ کوڈ بتا دیں۔',
+  },
+  checkout: {
+    en: 'You left {items} in your cart. It is still saved for you here: {checkout}',
+    'ur-Latn': 'Aap ne cart mein {items} chhoda tha. Yeh abhi bhi aap ke liye save hai: {checkout}',
+    ur: 'آپ نے کارٹ میں {items} چھوڑا تھا۔ یہ ابھی بھی آپ کے لیے محفوظ ہے: {checkout}',
+  },
+  occasion: {
+    en: '{occasion} is coming up on {date}. Would you like a new custom artwork for it this year? Our artists need about 3 weeks, so now is a good time to start. Just reply here.',
+    'ur-Latn': '{occasion} {date} ko aa raha hai. Kya is saal ke liye naya custom artwork chahiye? Hamare artists ko taqreeban 3 hafte lagte hain, is liye abhi shuru karna behtar hai. Bas yahan jawab dein.',
+    ur: '{occasion} {date} کو آ رہا ہے۔ کیا اس سال کے لیے نیا کسٹم آرٹ ورک چاہیے؟ ہمارے آرٹسٹس کو تقریباً 3 ہفتے لگتے ہیں، اس لیے ابھی شروع کرنا بہتر ہے۔ بس یہاں جواب دیں۔',
+  },
+  referral_thanks: {
+    en: 'Good news: a friend you referred has booked their artwork. Thank you! You get {ref_reward} off your next order. Just message us when you want it.',
+    'ur-Latn': 'Khushkhabri: aap ke refer kiye hue dost ne apna artwork book kar liya hai. Shukriya! Aap ko agle order par {ref_reward} discount milega. Jab chahein message kar dein.',
+    ur: 'خوشخبری: آپ کے ریفر کیے ہوئے دوست نے اپنا آرٹ ورک بک کر لیا ہے۔ شکریہ! آپ کو اگلے آرڈر پر {ref_reward} رعایت ملے گی۔',
   },
   repeat: {
     en: 'Planning another gift or a new piece? We would love to make it. Just message us here.',

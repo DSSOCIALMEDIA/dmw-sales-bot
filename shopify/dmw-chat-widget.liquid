@@ -1,0 +1,20 @@
+{%- comment -%}
+  Digital Maker World chat. Save this file in your theme as snippets/dmw-chat-widget.liquid
+  Then, in layout/theme.liquid, add this line just before </body>:
+      {% render 'dmw-chat-widget' %}
+
+  1. Change YOUR-API-ADDRESS below to your live address, for example dmw-sales-bot.onrender.com
+  2. In Render, set WIDGET_ORIGINS to your shop address(es), for example:
+     https://digitalmaker.world,https://www.digitalmaker.world,https://your-shop.myshopify.com
+{%- endcomment -%}
+<script src="https://YOUR-API-ADDRESS/api/widget.js" data-label="Chat with us" data-source="shopify" defer></script>
+
+{%- comment -%} Order similar button: shown on product pages only. {%- endcomment -%}
+{%- if template.name == 'product' -%}
+  <style>
+    .dmw-order-similar { position: fixed; left: 16px; bottom: 16px; z-index: 2147482000; padding: 12px 18px; border: 1px solid #BAE6FD; border-radius: 8px; background: #fff; color: #0369A1; font: 600 15px/1.2 system-ui, sans-serif; cursor: pointer; box-shadow: 0 4px 16px rgba(2, 132, 199, 0.18); }
+    .dmw-order-similar:hover { background: #F0F9FF; }
+    .dmw-order-similar:focus-visible { outline: 3px solid rgba(56, 189, 248, 0.6); outline-offset: 2px; }
+  </style>
+  <button type="button" class="dmw-order-similar" data-dmw-order-similar data-title="{{ product.title | escape }}" data-url="{{ shop.url }}{{ product.url }}">Order something similar</button>
+{%- endif -%}

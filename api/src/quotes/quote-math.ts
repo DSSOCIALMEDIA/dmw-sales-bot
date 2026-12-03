@@ -18,6 +18,8 @@ export interface QuoteInput {
   rush_percent: number;
   /** Partner clients get this percent off. 0 for everyone else. */
   partner_percent: number;
+  /** Phase 9: referral discount for a referred friend, or the referrer's reward. 0 when none. */
+  referral_percent?: number;
   upfront_percent: number;
 }
 
@@ -74,6 +76,8 @@ export function calculateQuote(card: RateCardData, input: QuoteInput): QuoteResu
   inRange(input.commercial_percent, card.commercial_license_percent, 'Commercial license');
   inRange(input.rush_percent, card.rush_percent, 'Rush fee');
   if (input.partner_percent < 0 || input.partner_percent > 100) throw new QuoteError('Partner percent must be 0 to 100.');
+  const referral = input.referral_percent ?? 0;
+  if (referral < 0 || referral > 50) throw new QuoteError('Referral discount must be 0 to 50%.');
   if (input.upfront_percent < 1 || input.upfront_percent > 100) throw new QuoteError('Upfront must be 1% to 100%.');
 
   const c = input.currency;
@@ -117,6 +121,10 @@ export function calculateQuote(card: RateCardData, input: QuoteInput): QuoteResu
   const subtotal = lines.reduce((sum, line) => sum + line.amount, 0);
   if (input.partner_percent > 0) {
     lines.push({ key: 'partner', label: `Partner price (-${input.partner_percent}%)`, amount: -r(subtotal * (input.partner_percent / 100)) });
+  }
+  // Both discounts are a percent of the same subtotal, so they never stack on each other.
+  if (referral > 0) {
+    lines.push({ key: 'referral', label: `Referral discount (-${referral}%)`, amount: -r(subtotal * (referral / 100)) });
   }
 
   const total = r(lines.reduce((sum, line) => sum + line.amount, 0));

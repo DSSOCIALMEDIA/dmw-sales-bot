@@ -5,6 +5,7 @@ import { ActivatedRoute } from '@angular/router';
 import { errorText } from '../core/auth';
 import { ProductionApi } from '../core/production-api';
 import { money, PortalQuote, QuotesApi } from '../core/quotes-api';
+import { ShopOffers } from './shop-offers';
 
 const METHODS = [
   { value: 'BANK_TRANSFER', label: 'Bank transfer' },
@@ -17,7 +18,7 @@ const METHODS = [
 /** The client's quote page: read the quote and terms, agree, then pay (PDF screen 14, quote part). */
 @Component({
   selector: 'app-pay-page',
-  imports: [DatePipe, FormsModule],
+  imports: [DatePipe, FormsModule, ShopOffers],
   template: `
     <main class="portal-page">
       @if (quote(); as q) {
@@ -147,6 +148,8 @@ const METHODS = [
           </section>
         }
 
+        @if (q.production?.delivered_at) { <app-shop-offers [token]="token" [version]="q.production?.accepted_at ?? q.production?.delivered_at ?? null" /> }
+
         @if (q.payments.length) {
           <section class="portal-card">
             <h2>Your payments</h2>
@@ -172,7 +175,7 @@ const METHODS = [
 export class PayPage {
   private readonly api = inject(QuotesApi);
   private readonly production = inject(ProductionApi);
-  private readonly token = inject(ActivatedRoute).snapshot.paramMap.get('token') ?? '';
+  readonly token = inject(ActivatedRoute).snapshot.paramMap.get('token') ?? '';
   readonly quote = signal<PortalQuote | null>(null);
   readonly busy = signal(false);
   readonly error = signal('');

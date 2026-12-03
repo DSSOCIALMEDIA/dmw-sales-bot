@@ -90,6 +90,12 @@ export const botSettingsSchema = z
     shop_url: z.union([z.literal(''), z.url({ protocol: /^https$/ }).max(300)]).default('https://digitalmaker.world'),
     // Phase 8: TikTok Business Messaging is a beta and not open in every country. Off until you turn it on.
     tiktok_enabled: z.boolean().default(false),
+    // Phase 9 (PDF Phase 2): growth.
+    upsell_enabled: z.boolean().default(true),
+    referral_discount_percent: z.number().int().min(0).max(50).default(10),
+    referral_reward_percent: z.number().int().min(0).max(50).default(10),
+    occasion_reminder_days: z.number().int().min(7).max(60).default(21),
+    checkout_reminder_minutes: z.number().int().min(30).max(1440).default(60),
   })
   .refine((value) => value.send_window_start < value.send_window_end, {
     path: ['send_window_end'],

@@ -121,6 +121,12 @@ const QUOTABLE = ['ANALYSING', 'QUOTED', 'AWAITING_PAYMENT'];
               </div>
               <label class="row"><input type="checkbox" name="source" [(ngModel)]="form.source_file" (ngModelChange)="changed()" /> Include source file</label>
               @if (b.partner) { <p class="muted">Partner client of {{ b.partner.name }}: {{ b.partner.percent }}% partner price is applied.</p> }
+              @if (b.referral || form.referral_percent) {
+                <div class="design-edit-grid">
+                  <label class="field"><span>{{ b.referral?.kind === 'reward' ? 'Referral reward' : 'Referral discount' }} (%)</span><input class="input" type="number" min="0" max="50" name="referral" [(ngModel)]="form.referral_percent" (ngModelChange)="changed()" /></label>
+                  @if (b.referral) { <p class="muted">{{ b.referral.note }}. Set 0 to leave it out.</p> }
+                </div>
+              }
               <label class="field"><span>Summary the client sees</span><input class="input" name="summary" maxlength="300" [(ngModel)]="summary" /></label>
               <div class="design-edit-grid">
                 <label class="field"><span>Size and format</span><input class="input" name="size" maxlength="200" [(ngModel)]="sizeFormat" /></label>
@@ -172,7 +178,7 @@ export class QuotePanel {
   readonly current = computed(() => this.quotes().find((q) => q.status !== 'CANCELLED') ?? null);
   readonly older = computed(() => this.quotes().filter((q) => q.status === 'CANCELLED'));
   readonly canBuild = computed(() => QUOTABLE.includes(this.lead().stage) && this.current()?.status !== 'PAID');
-  form: QuoteInput = { art_type: '', tier: 'standard', currency: 'USD', framing: 'headshot', extra_characters: 0, background: 'none', source_file: false, commercial_percent: 0, rush_percent: 0, partner_percent: 0, upfront_percent: 100 };
+  form: QuoteInput = { art_type: '', tier: 'standard', currency: 'USD', framing: 'headshot', extra_characters: 0, background: 'none', source_file: false, commercial_percent: 0, rush_percent: 0, partner_percent: 0, referral_percent: 0, upfront_percent: 100 };
   summary = '';
   sizeFormat = '';
   delivery = '';

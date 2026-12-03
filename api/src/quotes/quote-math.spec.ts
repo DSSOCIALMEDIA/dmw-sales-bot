@@ -91,4 +91,18 @@ describe('quote math (PDF 8.5)', () => {
     expect(formatMoney(70, 'USD')).toBe('USD 70.00');
     expect(roundMoney(10.005, 'USD')).toBe(10.01);
   });
+
+  it('referral discount is a percent of the subtotal, next to a partner price', () => {
+    const q = calculateQuote(card, { ...plain, referral_percent: 10 });
+    expect(line(q, 'referral')).toBe(-7);
+    expect(q.total).toBe(63);
+    const both = calculateQuote(card, { ...plain, partner_percent: 30, referral_percent: 10 });
+    expect(line(both, 'partner')).toBe(-21);
+    expect(line(both, 'referral')).toBe(-7);
+    expect(both.total).toBe(42);
+  });
+
+  it('refuses a referral discount above 50%', () => {
+    expect(() => calculateQuote(card, { ...plain, referral_percent: 60 })).toThrow(QuoteError);
+  });
 });

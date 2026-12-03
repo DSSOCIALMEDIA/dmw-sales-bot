@@ -10,8 +10,10 @@ import {
 } from '@nestjs/common';
 import { LeadStage, MessageDirection, PaymentMethod, PaymentStatus, Prisma, Role } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'crypto';
+import { isSimilar, proofHash } from './proof-hash';
 import type { BotSettingsData, PoliciesData, RateCardData } from '../admin-settings/settings.schemas';
 import { AuditService } from '../audit/audit.service';
+import { GrowthService } from '../growth/growth.service';
 import { AiService, PaymentReading } from '../bot/ai.service';
 import { botText, isAgreement } from '../bot/bot-rules';
 import { BotService, portalLink } from '../bot/bot.service';
@@ -52,11 +54,11 @@ export function paymentChecks(
   payment: { amount: number | null; currency: string | null; paid_on: string | null; reference: string | null },
   expected: { amount: number; currency: string },
   today: string,
-  duplicates: { screenshot: boolean; reference: boolean },
+  duplicates: { screenshot: boolean; reference: boolean; similar?: boolean },
 ): PaymentCheck[] {
   const tolerance = Math.max(1, expected.amount * 0.005);
   const amountOk = payment.amount !== null && Math.abs(payment.amount - expected.amount) <= tolerance && (!payment.currency || payment.currency === expected.currency);
-  return [
+  const checks: PaymentCheck[] = [
     {
       key: 'amount',
       label: 'Amount matches',
@@ -68,6 +70,11 @@ export function paymentChecks(
     { key: 'screenshot', label: 'New screenshot', ok: !duplicates.screenshot, detail: duplicates.screenshot ? 'This exact image was sent before' : 'Not seen before' },
     { key: 'duplicate_reference', label: 'New reference', ok: !duplicates.reference, detail: duplicates.reference ? 'This reference was used before' : 'Not used before' },
   ];
+  // A hint only (PROOF_SIMILARITY=on). Two real receipts from one bank app can look alike, so a person decides.
+  if (duplicates.similar !== undefined) {
+    checks.push({ key: 'similar_screenshot', label: 'Not like an older screenshot', ok: !duplicates.similar, detail: duplicates.similar ? 'Looks like a screenshot from another order (hint, please compare)' : 'No close match' });
+  }
+  return checks;
 }
 
 /** Today's date in a time zone, as YYYY-MM-DD. */
@@ -93,6 +100,7 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly realtime: RealtimeGateway,
     private readonly whatsapp: WhatsAppAdapter,
     private readonly production: ProductionService,
+    private readonly growth: GrowthService,
   ) {}
 
   onApplicationBootstrap() {
@@ -152,8 +160,12 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
       commercial_percent: brief?.commercial_use ? card.commercial_license_percent.min : 0,
       rush_percent: 0,
       partner_percent: partnerPercent,
+      referral_percent: 0,
       upfront_percent: limits.upfront_default_percent ?? 100,
     };
+    // Phase 9: a referred friend's discount, or the referrer's earned reward.
+    const referral = await this.growth.quoteOffer(leadId);
+    if (referral) input.referral_percent = referral.percent;
     const delivery = new Date(Date.now() + (type.production_days + 1) * 86_400_000);
     const shopify = await this.shopify.config();
     return {
@@ -169,6 +181,7 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
       commercial_range: card.commercial_license_percent,
       rush_range: card.rush_percent,
       partner: lead.partner ? { name: lead.partner.name, percent: partnerPercent } : null,
+      referral,
       policy_version: policy?.version ?? 0,
       shopify_ready: this.shopify.isReady(shopify),
       design_cleared: (await this.bot.facts(leadId)).designCleared,
@@ -206,7 +219,8 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /** Builds, prices and sends a quote. Moves the lead to Quoted through the state machine. */
-  async send(leadId: string, input: SendQuoteInput, actor: { id: string; role: Role }) {
+  /** Phase 10: actor id is null when a campaign sends the quote by itself. */
+  async send(leadId: string, input: SendQuoteInput, actor: { id: string | null; role: Role }) {
     const lead = await this.prisma.lead.findUnique({ where: { id: leadId }, include: { brief: true } });
     if (!lead) throw new NotFoundException('Lead not found.');
     const allowed: LeadStage[] = [LeadStage.ANALYSING, LeadStage.QUOTED, LeadStage.AWAITING_PAYMENT];
@@ -270,11 +284,11 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
         },
       });
       // Whoever sends the quote takes care of the lead from here, unless someone already does.
-      if (!lead.assigned_seller_id) await tx.lead.update({ where: { id: leadId }, data: { assigned_seller_id: actor.id } });
+      if (!lead.assigned_seller_id && actor.id) await tx.lead.update({ where: { id: leadId }, data: { assigned_seller_id: actor.id } });
       // The seller has done the qualified task.
-      await tx.handover.updateMany({ where: { lead_id: leadId, kind: 'qualified', closed_at: null }, data: { closed_at: new Date(), assigned_to: actor.id } });
+      await tx.handover.updateMany({ where: { lead_id: leadId, kind: 'qualified', closed_at: null }, data: { closed_at: new Date(), ...(actor.id ? { assigned_to: actor.id } : {}) } });
       await this.audit.record(
-        { actorId: actor.id, action: 'quote.sent', entityType: 'lead', entityId: leadId, details: { quote: quoteId, total: priced.total, currency: priced.currency, shopify: Boolean(draft) } },
+        { actorId: actor.id, action: 'quote.sent', entityType: 'lead', entityId: leadId, details: { quote: quoteId, total: priced.total, currency: priced.currency, shopify: Boolean(draft), auto: !actor.id } },
         tx,
       );
     });
@@ -394,6 +408,8 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
     if (quote.status === 'PAID' && expectedAmount <= 0) throw new ConflictException('This order is fully paid.');
     if (!IMAGE_TYPES.includes(image.mime_type)) throw new BadRequestException('Please upload a JPG, PNG or WebP screenshot.');
     const hash = createHash('sha256').update(image.data).digest('hex');
+    // Always saved, so the history is there when the hint is switched on. A bad image must never block a payment.
+    const phash = await proofHash(image.data).catch(() => null);
 
     // The AI reads the screenshot only to help the person checking it.
     let reading: PaymentReading | null = null;
@@ -413,11 +429,12 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
       this.prisma.payment.count({ where: { proof_hash: hash } }),
       reference ? this.prisma.payment.count({ where: { reference: { equals: reference, mode: 'insensitive' } } }) : Promise.resolve(0),
     ]);
+    const similar = phash && process.env.PROOF_SIMILARITY === 'on' ? await this.similarScreenshot(quoteId, phash) : undefined;
     const checks = paymentChecks(
       { amount, currency, paid_on: paidOn, reference },
       { amount: expectedAmount, currency: quote.currency },
       localDate(quote.lead.timezone),
-      { screenshot: sameImage > 0, reference: sameReference > 0 },
+      { screenshot: sameImage > 0, reference: sameReference > 0, similar },
     );
     if (reading && !reading.looks_like_payment) {
       checks.push({ key: 'looks_like_payment', label: 'Looks like a payment', ok: false, detail: 'The AI could not see a payment in this image' });
@@ -441,6 +458,7 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
           proof_file_id: fileId,
           proof_url: `/api/payments/{id}/proof`,
           proof_hash: hash,
+          proof_phash: phash,
           checks_json: { checks, ai: reading } as unknown as Prisma.InputJsonValue,
           submitted_via: via,
         },
@@ -450,6 +468,17 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
     });
     this.realtime.leadChanged(quote.lead_id);
     return payment;
+  }
+
+  /** True when a screenshot on another quote looks like this one. The same quote may be sent again, so it is skipped. */
+  private async similarScreenshot(quoteId: string, phash: string) {
+    const older = await this.prisma.payment.findMany({
+      where: { proof_phash: { not: null }, quote_id: { not: quoteId } },
+      select: { proof_phash: true },
+      orderBy: { created_at: 'desc' },
+      take: 2000,
+    });
+    return older.some((row) => row.proof_phash !== null && isSimilar(phash, row.proof_phash));
   }
 
   async pendingPayments() {
@@ -542,6 +571,9 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
       if (error) this.logger.warn(`Paid but not booked: ${error}`);
     }
     await this.bot.sendSystemMessage(lead.id, botText('booked', lead.language, { date: quote.delivery_date?.toISOString().slice(0, 10) ?? 'as agreed' }));
+    // Phase 9: the friend's referral is now a sale; the referrer gets a reward. A used reward is marked.
+    const referralPercent = Number((quote.inputs_json as { referral_percent?: number } | null)?.referral_percent ?? 0);
+    await this.growth.onBooked(lead.id, quoteId, referralPercent).catch((error: unknown) => this.logger.warn(`Referral not updated: ${error instanceof Error ? error.message : 'unknown'}`));
   }
 
   /** Online payment through the Shopify invoice. Confirmed only by Shopify (golden rule 5). */
@@ -609,7 +641,7 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
   async portal(token: string) {
     const quote = await this.prisma.quote.findUnique({
       where: { public_token: token },
-      include: { lead: { select: { stage: true, name: true } }, payments: { orderBy: { created_at: 'desc' }, select: { id: true, status: true, amount: true, currency: true, created_at: true, reject_reason: true, method: true } } },
+      include: { lead: { select: { stage: true, name: true, brand: { select: { name: true } } } }, payments: { orderBy: { created_at: 'desc' }, select: { id: true, status: true, amount: true, currency: true, created_at: true, reject_reason: true, method: true } } },
     });
     if (!quote) throw new NotFoundException('This quote link is not valid.');
     const [policy, bot, ai] = await Promise.all([
@@ -620,7 +652,8 @@ export class QuotesService implements OnApplicationBootstrap, OnModuleDestroy {
     const status = this.expired(quote) ? 'EXPIRED' : quote.status;
     const agreed = status === 'AGREED' || status === 'PAID';
     return {
-      brand: ai.brand_name,
+      // Phase 12: the brand of this chat.
+      brand: quote.lead.brand?.name || ai.brand_name,
       client_name: quote.lead.name,
       status,
       stage: quote.lead.stage,

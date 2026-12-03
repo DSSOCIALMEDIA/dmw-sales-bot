@@ -1,0 +1,882 @@
+// Commission Artwork Sales Agent Bot: full database (PDF Section 7).
+// All tables are created in Phase 1. Later phases fill them with data.
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "client"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  SUPER_ADMIN
+  FINANCE
+  SELLER
+  PM
+  ARTIST
+  CLIENT
+}
+
+enum Channel {
+  INSTAGRAM
+  MESSENGER
+  WHATSAPP
+  TIKTOK
+  WEBSITE_CHAT
+  WEB_FORM
+  MANUAL
+}
+
+enum LeadStage {
+  NEW
+  QUALIFYING
+  ANALYSING
+  QUOTED
+  AWAITING_PAYMENT
+  BOOKED
+  IN_PRODUCTION
+  QC
+  DELIVERED
+  LOST
+  NURTURE
+  DECLINED
+  HANDOVER
+}
+
+enum Temperature {
+  HOT
+  WARM
+  NURTURE
+  COLD
+}
+
+enum MessageDirection {
+  IN
+  OUT
+}
+
+enum MessageSender {
+  BOT
+  HUMAN
+  CLIENT
+}
+
+enum DeliveryState {
+  RECEIVED
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+enum RiskLevel {
+  NONE
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum PolicyFlag {
+  CLEAR
+  REVIEW
+  BLOCKED
+}
+
+enum PaymentMethod {
+  EASYPAISA
+  BANK_TRANSFER
+  PAYPAL
+  GATEWAY
+  CRYPTO
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum FollowupMode {
+  AUTO
+  MANUAL_TASK
+}
+
+enum WebhookStatus {
+  PENDING
+  PROCESSING
+  DONE
+  FAILED
+}
+
+enum PromptStatus {
+  DRAFT
+  PUBLISHED
+}
+
+model User {
+  id            String    @id @default(uuid()) @db.Uuid
+  name          String
+  email         String    @unique
+  password_hash String
+  role          Role
+  is_active     Boolean   @default(true)
+  token_version Int       @default(0)
+  last_login_at DateTime?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  assigned_leads    Lead[]     @relation("LeadSeller")
+  verified_payments Payment[]  @relation("PaymentVerifier")
+  qc_checks         QcCheck[]  @relation("QcChecker")
+  handovers         Handover[] @relation("HandoverAssignee")
+  pm_orders         Order[]    @relation("OrderPm")
+  artist_orders     Order[]    @relation("OrderArtist")
+  audit_entries     AuditLog[]
+
+  @@index([role])
+  @@map("users")
+}
+
+model Partner {
+  id                  String   @id @default(uuid()) @db.Uuid
+  name                String
+  shopify_customer_id String?  @unique
+  affiliate_percent   Decimal  @default(30) @db.Decimal(5, 2)
+  commission_percent  Decimal? @db.Decimal(5, 2)
+  is_active           Boolean  @default(true)
+  created_at          DateTime @default(now())
+
+  leads Lead[]
+
+  @@map("partners")
+}
+
+model Lead {
+  id                     String       @id @default(uuid()) @db.Uuid
+  shopify_customer_id    String?
+  partner_id             String?      @db.Uuid
+  name                   String?
+  channel                Channel
+  handle                 String?
+  phone                  String?
+  email                  String?
+  country                String?
+  timezone               String?
+  language               String?
+  source_tag             String?
+  stage                  LeadStage    @default(NEW)
+  score                  Int          @default(0)
+  temperature            Temperature?
+  assigned_seller_id     String?      @db.Uuid
+  lost_reason            String?
+  bot_paused             Boolean      @default(false)
+  last_message_at        DateTime?
+  last_client_message_at DateTime?
+  last_read_at           DateTime?
+  last_message_preview   String?
+  stage_before_handover  LeadStage?
+  score_breakdown        Json         @default("{}")
+  // Phase 6: the seller can pause follow-ups; a stop request turns them off.
+  followups_paused       Boolean      @default(false)
+  opted_out              Boolean      @default(false)
+  // Phase 10: campaign and when sample pictures were last sent.
+  campaign_id            String?      @db.Uuid
+  samples_sent_at        DateTime?
+  created_at             DateTime     @default(now())
+  updated_at             DateTime     @updatedAt
+
+  partner         Partner?      @relation(fields: [partner_id], references: [id], onDelete: SetNull)
+  assigned_seller User?         @relation("LeadSeller", fields: [assigned_seller_id], references: [id], onDelete: SetNull)
+  messages        LeadMessage[]
+  brief           Brief?
+  quotes          Quote[]
+  followups       Followup[]
+  handovers       Handover[]
+  orders          Order[]
+  files           LeadFile[]
+  bot_jobs        BotJob[]
+  // Phase 9 (PDF Phase 2): growth.
+  occasions       Occasion[]
+  referrals_made  Referral[]    @relation("ReferralReferrer")
+  referred_by     Referral?     @relation("ReferralReferred")
+  // Phase 10: the campaign this client came from.
+  campaign        Campaign?     @relation(fields: [campaign_id], references: [id], onDelete: SetNull)
+
+  @@unique([channel, handle])
+  @@index([stage])
+  @@index([phone])
+  @@index([email])
+  @@index([last_message_at])
+  @@index([assigned_seller_id])
+  @@index([campaign_id])
+  @@map("leads")
+}
+
+model LeadMessage {
+  id                 String           @id @default(uuid()) @db.Uuid
+  lead_id            String           @db.Uuid
+  channel            Channel
+  direction          MessageDirection
+  sender             MessageSender
+  text               String?
+  attachments        Json             @default("[]")
+  channel_message_id String?
+  sent_at            DateTime         @default(now())
+  delivery_state     DeliveryState    @default(RECEIVED)
+
+  lead Lead @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+
+  @@unique([channel, channel_message_id])
+  @@index([lead_id, sent_at])
+  @@map("lead_messages")
+}
+
+model Brief {
+  id              String    @id @default(uuid()) @db.Uuid
+  lead_id         String    @unique @db.Uuid
+  art_type        String?
+  purpose         String?
+  style           String?
+  deadline        DateTime?
+  budget_tier     String?
+  references      Json      @default("[]")
+  notes           String?
+  recipient       String?
+  occasion        String?
+  commercial_use  Boolean?
+  budget_amount   Decimal?  @db.Decimal(12, 2)
+  budget_currency String?   @db.VarChar(3)
+  locked_at       DateTime?
+
+  lead           Lead           @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+  design_reports DesignReport[]
+
+  @@map("briefs")
+}
+
+model DesignReport {
+  id               String     @id @default(uuid()) @db.Uuid
+  brief_id         String     @db.Uuid
+  image_url        String
+  report_json      Json
+  ip_risk          RiskLevel  @default(NONE)
+  copy_risk        RiskLevel  @default(NONE)
+  policy_flag      PolicyFlag @default(CLEAR)
+  complexity       Int?
+  // Which chat image this report reads. One report per image.
+  message_id       String?    @db.Uuid
+  attachment_index Int?
+  error            String?
+  reviewed_by      String?    @db.Uuid
+  reviewed_at      DateTime?
+  created_at       DateTime   @default(now())
+  updated_at       DateTime   @default(now()) @updatedAt
+
+  brief Brief @relation(fields: [brief_id], references: [id], onDelete: Cascade)
+
+  @@unique([message_id, attachment_index])
+  @@index([brief_id])
+  @@map("design_reports")
+}
+
+model Quote {
+  id              String    @id @default(uuid()) @db.Uuid
+  lead_id         String    @db.Uuid
+  line_items_json Json
+  total           Decimal   @db.Decimal(12, 2)
+  currency        String    @db.VarChar(3)
+  upfront_percent Int
+  upfront_amount  Decimal   @db.Decimal(12, 2)
+  valid_until     DateTime
+  policy_version  Int
+  agreed_at       DateTime?
+  created_at      DateTime  @default(now())
+  // Phase 5: quote details shown to the client and the payment link.
+  public_token           String?   @unique
+  status                 String    @default("SENT")
+  summary                String    @default("")
+  size_format            String?
+  delivery_date          DateTime?
+  revisions              String?
+  license                String    @default("personal")
+  inputs_json            Json      @default("{}")
+  shopify_draft_order_id String?   @unique
+  invoice_url            String?
+  agreed_via             String?
+  created_by             String?   @db.Uuid
+  cancelled_at           DateTime?
+
+  lead     Lead      @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+  payments Payment[]
+  order    Order?
+
+  @@index([lead_id])
+  @@map("quotes")
+}
+
+model Payment {
+  id          String        @id @default(uuid()) @db.Uuid
+  quote_id    String        @db.Uuid
+  method      PaymentMethod
+  amount      Decimal       @db.Decimal(12, 2)
+  proof_url   String?
+  proof_hash  String?
+  // Phase 9: a "looks like" fingerprint, see src/quotes/proof-hash.ts.
+  proof_phash String?
+  gateway_ref String?       @unique
+  status      PaymentStatus @default(PENDING)
+  verified_by String?       @db.Uuid
+  verified_at DateTime?
+  created_at  DateTime      @default(now())
+  // Phase 5: what the client told us and what the checks found.
+  currency      String?   @db.VarChar(3)
+  reference     String?
+  paid_on       DateTime?
+  proof_file_id String?   @db.Uuid
+  checks_json   Json      @default("{}")
+  reject_reason String?
+  submitted_via String?
+
+  quote    Quote @relation(fields: [quote_id], references: [id], onDelete: Restrict)
+  verifier User? @relation("PaymentVerifier", fields: [verified_by], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([proof_hash])
+  @@map("payments")
+}
+
+// Not listed in Section 7, but qc_checks.order_id needs a parent row.
+model Order {
+  id               String   @id @default(uuid()) @db.Uuid
+  lead_id          String   @db.Uuid
+  quote_id         String   @unique @db.Uuid
+  shopify_order_id String?  @unique
+  pm_id            String?  @db.Uuid
+  artist_id        String?  @db.Uuid
+  created_at       DateTime @default(now())
+  // Partner commission is held until the client accepts delivery.
+  partner_id         String?  @db.Uuid
+  partner_commission Decimal? @db.Decimal(12, 2)
+  // Phase 7: production. step is brief, sketch, colour, final, delivered or accepted.
+  step                   String    @default("brief")
+  sketch_revisions       Int       @default(0)
+  colour_revisions       Int       @default(0)
+  qc_points              Int       @default(100)
+  late_reason            String?
+  delivered_at           DateTime?
+  accepted_at            DateTime?
+  commission_released_at DateTime?
+  deadline_alerted_at    DateTime?
+  // Phase 9: the client's answer to "may we sell prints of this artwork?". Null means not asked yet.
+  resale_allowed         Boolean?
+  resale_decided_at      DateTime?
+
+  lead      Lead        @relation(fields: [lead_id], references: [id], onDelete: Restrict)
+  quote     Quote       @relation(fields: [quote_id], references: [id], onDelete: Restrict)
+  pm        User?       @relation("OrderPm", fields: [pm_id], references: [id], onDelete: SetNull)
+  artist    User?       @relation("OrderArtist", fields: [artist_id], references: [id], onDelete: SetNull)
+  qc_checks QcCheck[]
+  files     OrderFile[]
+
+  @@index([artist_id])
+  @@map("orders")
+}
+
+model Followup {
+  id           String       @id @default(uuid()) @db.Uuid
+  lead_id      String       @db.Uuid
+  stage        String
+  touch_no     Int
+  template_key String
+  scheduled_at DateTime
+  sent_at      DateTime?
+  cancelled_at DateTime?
+  mode         FollowupMode @default(AUTO)
+  // The message this waiting period started from. A new message from us starts a new plan.
+  anchor_at     DateTime?
+  message_id    String?   @db.Uuid
+  text          String?
+  done_by       String?   @db.Uuid
+  cancel_reason String?
+  created_at    DateTime  @default(now())
+  // Phase 9: the checkout, occasion or referral a growth touch is about.
+  ref_id        String?   @db.Uuid
+
+  lead Lead @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+
+  @@index([lead_id, stage])
+  @@index([sent_at])
+  @@index([scheduled_at])
+  @@map("followups")
+}
+
+model QcCheck {
+  id             String   @id @default(uuid()) @db.Uuid
+  order_id       String   @db.Uuid
+  gate           Int
+  checklist_json Json
+  passed         Boolean
+  checked_by     String?  @db.Uuid
+  notes          String?
+  created_at     DateTime @default(now())
+
+  order   Order @relation(fields: [order_id], references: [id], onDelete: Cascade)
+  checker User? @relation("QcChecker", fields: [checked_by], references: [id], onDelete: SetNull)
+
+  @@index([order_id, gate])
+  @@map("qc_checks")
+}
+
+model Handover {
+  id          String    @id @default(uuid()) @db.Uuid
+  lead_id     String    @db.Uuid
+  reason      String
+  kind        String    @default("general")
+  target_role Role      @default(SELLER)
+  due_at      DateTime  @default(now())
+  assigned_to String?   @db.Uuid
+  opened_at   DateTime  @default(now())
+  closed_at   DateTime?
+
+  lead     Lead  @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+  assignee User? @relation("HandoverAssignee", fields: [assigned_to], references: [id], onDelete: SetNull)
+
+  @@index([closed_at])
+  @@map("handovers")
+}
+
+model ClientMemory {
+  id          String   @id @default(uuid()) @db.Uuid
+  customer_id String   @unique
+  facts_json  Json     @default("{}")
+  updated_at  DateTime @updatedAt
+
+  @@map("client_memory")
+}
+
+model KbChunk {
+  id          String                       @id @default(uuid()) @db.Uuid
+  text        String
+  embedding   Unsupported("vector(1024)")?
+  document_id String?                      @db.Uuid
+  source      String
+  tags        String[]                     @default([])
+  created_at  DateTime                     @default(now())
+
+  document KbDocument? @relation(fields: [document_id], references: [id], onDelete: Cascade)
+
+  @@index([source])
+  @@index([document_id])
+  @@map("kb_chunks")
+}
+
+// Reference images uploaded by clients on the order form.
+model LeadFile {
+  id         String   @id @default(uuid()) @db.Uuid
+  lead_id    String   @db.Uuid
+  filename   String
+  mime_type  String
+  size       Int
+  data       Bytes
+  created_at DateTime @default(now())
+
+  lead Lead @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+
+  @@index([lead_id])
+  @@map("lead_files")
+}
+
+model KbDocument {
+  id         String    @id @default(uuid()) @db.Uuid
+  title      String
+  kind       String
+  body       String
+  tags       String[]  @default([])
+  indexed_at DateTime?
+  created_at DateTime  @default(now())
+  updated_at DateTime  @updatedAt
+
+  chunks KbChunk[]
+
+  @@map("kb_documents")
+}
+
+// One message from a client becomes one job. Claude never runs inside a webhook.
+model BotJob {
+  id                  String        @id @default(uuid()) @db.Uuid
+  lead_id             String        @db.Uuid
+  trigger_message_id  String        @unique @db.Uuid
+  outbound_message_id String?       @db.Uuid
+  status              WebhookStatus @default(PENDING)
+  attempts            Int           @default(0)
+  next_attempt_at     DateTime      @default(now())
+  last_error          String?
+  created_at          DateTime      @default(now())
+  finished_at         DateTime?
+
+  lead Lead @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+
+  @@index([status, next_attempt_at])
+  @@index([lead_id, status])
+  @@map("bot_jobs")
+}
+
+model AiConfig {
+  id                   Int       @id @default(1)
+  enabled              Boolean   @default(false)
+  provider             String    @default("claude")
+  model                String    @default("claude-sonnet-5-5")
+  gemini_model         String    @default("gemini-3.1-flash-lite")
+  gemini_key_encrypted String?
+  groq_model           String    @default("openai/gpt-oss-120b")
+  groq_key_encrypted   String?
+  groq_vision_model    String    @default("qwen/qwen3.8-27b")
+  brand_name           String    @default("Digital Maker World")
+  key_encrypted        String?
+  last_ok_at           DateTime?
+  last_error           String?
+  updated_at           DateTime  @updatedAt
+
+  @@map("ai_config")
+}
+
+// Tokens are stored encrypted. Only the API can read them.
+model ChannelConnection {
+  channel           Channel   @id
+  enabled           Boolean   @default(false)
+  public_config     Json      @default("{}")
+  secrets_encrypted String?
+  last_webhook_at   DateTime?
+  last_error        String?
+  updated_by_id     String?   @db.Uuid
+  updated_at        DateTime  @updatedAt
+
+  @@map("channel_connections")
+}
+
+// Webhooks are saved here first, then processed outside the request.
+model WebhookEvent {
+  id              String        @id @default(uuid()) @db.Uuid
+  channel         Channel
+  dedupe_key      String        @unique
+  payload         Json
+  status          WebhookStatus @default(PENDING)
+  attempts        Int           @default(0)
+  next_attempt_at DateTime      @default(now())
+  last_error      String?
+  received_at     DateTime      @default(now())
+  processed_at    DateTime?
+
+  @@index([status, next_attempt_at])
+  @@map("webhook_events")
+}
+
+// Versioned settings: the highest version is the live one.
+model RateCard {
+  id            String   @id @default(uuid()) @db.Uuid
+  version       Int      @unique
+  data          Json
+  note          String?
+  created_by_id String?  @db.Uuid
+  created_at    DateTime @default(now())
+
+  @@map("rate_card")
+}
+
+model Policy {
+  id            String   @id @default(uuid()) @db.Uuid
+  version       Int      @unique
+  data          Json
+  note          String?
+  created_by_id String?  @db.Uuid
+  created_at    DateTime @default(now())
+
+  @@map("policies")
+}
+
+model Template {
+  id            String   @id @default(uuid()) @db.Uuid
+  key           String
+  language      String   @default("en")
+  version       Int
+  body          String
+  created_by_id String?  @db.Uuid
+  created_at    DateTime @default(now())
+
+  @@unique([key, language, version])
+  @@map("templates")
+}
+
+model PromptVersion {
+  id              String       @id @default(uuid()) @db.Uuid
+  version         Int          @unique
+  body            String
+  status          PromptStatus @default(DRAFT)
+  tests_passed_at DateTime?
+  published_at    DateTime?
+  published_by_id String?      @db.Uuid
+  created_at      DateTime     @default(now())
+
+  @@map("prompt_versions")
+}
+
+model BotSettings {
+  id            Int      @id @default(1)
+  data          Json
+  updated_by_id String?  @db.Uuid
+  updated_at    DateTime @updatedAt
+
+  @@map("bot_settings")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actor_id    String?  @db.Uuid
+  action      String
+  entity_type String
+  entity_id   String?
+  details     Json     @default("{}")
+  created_at  DateTime @default(now())
+
+  actor User? @relation(fields: [actor_id], references: [id], onDelete: SetNull)
+
+  @@index([created_at])
+  @@index([entity_type, entity_id])
+  @@map("audit_log")
+}
+
+// Shopify store connection for Draft Orders (one row). Secrets are encrypted.
+model ShopifyConfig {
+  id                      Int       @id @default(1)
+  enabled                 Boolean   @default(false)
+  shop_domain             String    @default("")
+  api_version             String    @default("2026-10")
+  client_id               String    @default("")
+  client_secret_encrypted String?
+  admin_token_encrypted   String?
+  cached_token_encrypted  String?
+  token_expires_at        DateTime?
+  last_ok_at              DateTime?
+  last_error              String?
+  last_webhook_at         DateTime?
+  updated_at              DateTime  @updatedAt
+
+  @@map("shopify_config")
+}
+
+// Artwork uploaded by the artist. The client only ever gets the watermarked preview,
+// and the original only after full payment and the last QC gate.
+model OrderFile {
+  id               String    @id @default(uuid()) @db.Uuid
+  order_id         String    @db.Uuid
+  kind             String
+  version          Int
+  status           String    @default("PENDING_QC")
+  preview_file_id  String?   @db.Uuid
+  original_file_id String?   @db.Uuid
+  jpg_file_id      String?   @db.Uuid
+  source_file_id   String?   @db.Uuid
+  meta_json        Json      @default("{}")
+  uploaded_by      String?   @db.Uuid
+  client_note      String?
+  decided_at       DateTime?
+  decided_by       String?
+  created_at       DateTime  @default(now())
+
+  order Order @relation(fields: [order_id], references: [id], onDelete: Cascade)
+
+  @@index([order_id, kind])
+  @@map("order_files")
+}
+
+// Phase 8: Bot Training. One review per bot reply. A rewrite becomes a Knowledge Base example.
+model ReplyReview {
+  id          String   @id @default(uuid()) @db.Uuid
+  message_id  String   @unique @db.Uuid
+  lead_id     String   @db.Uuid
+  rating      String
+  rewrite     String?
+  example_id  String?  @db.Uuid
+  reviewed_by String?  @db.Uuid
+  created_at  DateTime @default(now())
+  updated_at  DateTime @updatedAt
+
+  @@index([created_at])
+  @@map("reply_reviews")
+}
+
+// Phase 8: one run of the 20 fixed test conversations against a prompt version.
+model TestRun {
+  id             String    @id @default(uuid()) @db.Uuid
+  prompt_version Int
+  status         String    @default("RUNNING")
+  passed         Int       @default(0)
+  total          Int       @default(0)
+  results_json   Json      @default("[]")
+  error          String?
+  started_by     String?   @db.Uuid
+  started_at     DateTime  @default(now())
+  finished_at    DateTime?
+
+  @@index([prompt_version])
+  @@map("test_runs")
+}
+
+// Phase 9 (PDF Phase 2): merch and prints offered on delivered art. Prices come from Shopify only.
+model ShopProduct {
+  id                 String    @id @default(uuid()) @db.Uuid
+  kind               String    @default("merch")
+  title              String
+  shopify_product_id String
+  shopify_variant_id String
+  handle             String
+  variant_title      String?
+  price              Decimal   @db.Decimal(12, 2)
+  currency           String    @db.VarChar(3)
+  image_url          String?
+  product_url        String?
+  mockup             Bytes?
+  mockup_mime        String?
+  // Where the artwork sits on the mockup photo, in percent of its width and height.
+  print_area         Json      @default("{\"x\":30,\"y\":25,\"w\":40,\"h\":40}")
+  active             Boolean   @default(true)
+  sort               Int       @default(0)
+  price_checked_at   DateTime?
+  last_error         String?
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  clicks UpsellClick[]
+
+  @@map("shop_products")
+}
+
+model UpsellClick {
+  id         String   @id @default(uuid()) @db.Uuid
+  product_id String   @db.Uuid
+  lead_id    String   @db.Uuid
+  order_id   String?  @db.Uuid
+  created_at DateTime @default(now())
+
+  product ShopProduct @relation(fields: [product_id], references: [id], onDelete: Cascade)
+
+  @@index([created_at])
+  @@index([lead_id])
+  @@map("upsell_clicks")
+}
+
+// Shopify checkouts (checkouts/create and checkouts/update webhooks), for the 1 hour reminder.
+model ShopifyCheckout {
+  id           String    @id @default(uuid()) @db.Uuid
+  token        String    @unique
+  lead_id      String?   @db.Uuid
+  email        String?
+  phone        String?
+  url          String?
+  total        Decimal?  @db.Decimal(12, 2)
+  currency     String?   @db.VarChar(3)
+  items        String    @default("")
+  upsell_order String?   @db.Uuid
+  upsell_product String? @db.Uuid
+  started_at   DateTime
+  completed_at DateTime?
+  reminded_at  DateTime?
+  recovered    Boolean   @default(false)
+  received_at  DateTime  @default(now())
+  updated_at   DateTime  @updatedAt
+
+  @@index([completed_at, reminded_at])
+  @@index([lead_id])
+  @@map("shopify_checkouts")
+}
+
+// Dates the client celebrates every year. The reminder goes out 3 weeks before.
+model Occasion {
+  id               String    @id @default(uuid()) @db.Uuid
+  lead_id          String    @db.Uuid
+  label            String
+  month            Int
+  day              Int
+  source           String    @default("manual")
+  active           Boolean   @default(true)
+  last_reminded_at DateTime?
+  created_by       String?   @db.Uuid
+  created_at       DateTime  @default(now())
+
+  lead Lead @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+
+  @@index([lead_id])
+  @@map("occasions")
+}
+
+// A new client who gave a referral code. The friend gets a discount, the referrer a reward after the first payment.
+model Referral {
+  id                String    @id @default(uuid()) @db.Uuid
+  code              String
+  referrer_lead_id  String    @db.Uuid
+  referred_lead_id  String    @unique @db.Uuid
+  status            String    @default("LINKED")
+  discount_percent  Int
+  reward_percent    Int
+  discount_quote_id String?   @db.Uuid
+  converted_at      DateTime?
+  reward_quote_id   String?   @db.Uuid
+  reward_used_at    DateTime?
+  created_at        DateTime  @default(now())
+
+  referrer Lead @relation("ReferralReferrer", fields: [referrer_lead_id], references: [id], onDelete: Cascade)
+  referred Lead @relation("ReferralReferred", fields: [referred_lead_id], references: [id], onDelete: Cascade)
+
+  @@index([referrer_lead_id])
+  @@map("referrals")
+}
+
+// Phase 10: a campaign is a country, a website to sell from, a comment keyword and sample pictures.
+model Campaign {
+  id            String    @id @default(uuid()) @db.Uuid
+  name          String
+  /// ISO country codes such as GB or US. Empty means every country.
+  countries     String[]  @default([])
+  website_url   String?
+  /// What the bot read from the website: title, text and products.
+  website_json  Json      @default("{}")
+  website_read_at DateTime?
+  website_error String?
+  /// A word such as PORTRAIT. A comment or message with it joins this campaign.
+  keyword       String?
+  /// Extra notes for the bot: what to sell, offers, tone.
+  notes         String?
+  target_orders Int       @default(0)
+  /// The bot sends the quote and payment link by itself when the brief is complete.
+  auto_quote    Boolean   @default(false)
+  active        Boolean   @default(true)
+  created_by    String?   @db.Uuid
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  images CampaignImage[]
+  leads  Lead[]
+
+  @@map("campaigns")
+}
+
+model CampaignImage {
+  id          String   @id @default(uuid()) @db.Uuid
+  campaign_id String   @db.Uuid
+  data        Bytes
+  mime        String
+  caption     String?
+  sort        Int      @default(0)
+  created_at  DateTime @default(now())
+
+  campaign Campaign @relation(fields: [campaign_id], references: [id], onDelete: Cascade)
+
+  @@index([campaign_id])
+  @@map("campaign_images")
+}

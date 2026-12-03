@@ -1,4 +1,4 @@
-const COUNTRY_CODES: Record<string, string> = {
+export const COUNTRY_CODES: Record<string, string> = {
   PK: '92', US: '1', CA: '1', GB: '44', AE: '971', SA: '966', IN: '91', AU: '61',
 };
 

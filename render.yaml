@@ -24,3 +24,5 @@ services:
         sync: false
       - key: PUBLIC_WEB_URL
         sync: false
+      - key: WIDGET_ORIGINS
+        sync: false

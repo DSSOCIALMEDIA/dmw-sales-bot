@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import {
   Channel,
@@ -13,17 +15,24 @@ import {
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { RealtimeGateway } from '../channels/realtime.gateway';
+import { CampaignsService } from '../campaigns/campaigns.service';
+import { CatalogService } from '../catalog/catalog.service';
+import { CodOrdersService } from '../catalog/cod-orders.service';
+import { catalogPrompt, isCancel, isYes, orderText, pictureCodes } from '../catalog/order-rules';
 import { ChannelRegistry } from '../channels/channel-registry.service';
 import { preview } from '../common/contact';
 import { DesignAnalystService, designDecision } from '../design-analyst/design-analyst.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiService, BotOutput, ChatTurn } from './ai.service';
 import { botText, checkHardRules, HANDOVER_RULES, HandoverKind, replyProblem, TASK_KINDS, WANTS_BOT } from './bot-rules';
+import { BrandBrain, brainLanguage, brainOf, brandBlock, goodsPrompt, languageRule, toneRule, writtenPrices } from './brand-brain';
 import { KnowledgeService } from './knowledge.service';
 import { missingFields, scoreLead, ScoreBrief, ScoreRateType } from './scoring';
 import { TransitionFacts, transitionError } from './state-machine';
 
 const MAX_ATTEMPTS = 3;
+/** After a person (Instagram app or dashboard) has chatted, the bot waits this long for them before it answers. Bot settings can change it (human_wait_minutes). */
+const HUMAN_WAIT_MINUTES = 5;
 const BOT_STAGES: LeadStage[] = [
   LeadStage.NEW,
   LeadStage.QUALIFYING,
@@ -73,10 +82,34 @@ THIS STAGE: WAITING FOR PAYMENT
 - Never say that a payment is received, paid, confirmed or booked. The system says that when it is checked.
 - Do not ask for the brief again.`;
 
+/**
+ * The public https address. On a host it comes from PUBLIC_WEB_URL. On your own computer, start-live
+ * writes the tunnel address (ngrok or Cloudflare) to .tunnel-url in the project folder.
+ */
+let tunnelCache: { at: number; url: string | null } = { at: 0, url: null };
+export function publicBaseUrl() {
+  if (process.env.PUBLIC_WEB_URL) return process.env.PUBLIC_WEB_URL.trim().replace(/\/$/, '');
+  if (Date.now() - tunnelCache.at > 30_000) {
+    let url: string | null = null;
+    for (const file of [join(process.cwd(), '..', '.tunnel-url'), join(process.cwd(), '.tunnel-url')]) {
+      try {
+        const text = readFileSync(file, 'utf8').trim();
+        if (/^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.dev|ngrok\.io)$/.test(text)) {
+          url = text;
+          break;
+        }
+      } catch {
+        // No tunnel running.
+      }
+    }
+    tunnelCache = { at: Date.now(), url };
+  }
+  return (tunnelCache.url ?? process.env.CORS_ORIGIN?.split(',')[0] ?? 'http://localhost:4200').trim().replace(/\/$/, '');
+}
+
 /** Public page where the client reads the quote, agrees and pays. */
 export function portalLink(token: string) {
-  const base = (process.env.PUBLIC_WEB_URL ?? process.env.CORS_ORIGIN?.split(',')[0] ?? 'http://localhost:4200').trim().replace(/\/$/, '');
-  return `${base}/pay/${token}`;
+  return `${publicBaseUrl()}/pay/${token}`;
 }
 
 /** Adds new client notes without repeating what is already saved. */
@@ -107,6 +140,9 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly realtime: RealtimeGateway,
     private readonly audit: AuditService,
     private readonly design: DesignAnalystService,
+    private readonly campaigns: CampaignsService,
+    private readonly catalog: CatalogService,
+    private readonly codOrders: CodOrdersService,
   ) {}
 
   onApplicationBootstrap() {
@@ -170,7 +206,15 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
           where: { lead_id: job.lead_id, status: WebhookStatus.PENDING, id: { not: job.id } },
           data: { status: WebhookStatus.DONE, finished_at: new Date() },
         });
-        await this.process(job);
+        const later = await this.process(job);
+        if (later instanceof Date) {
+          // A person may still answer: try again later, and count this as no attempt.
+          await this.prisma.botJob.update({
+            where: { id: job.id },
+            data: { status: WebhookStatus.PENDING, next_attempt_at: later, attempts: { decrement: 1 } },
+          });
+          continue;
+        }
         await this.prisma.botJob.update({
           where: { id: job.id },
           data: { status: WebhookStatus.DONE, finished_at: new Date(), last_error: null },
@@ -198,7 +242,7 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
     if (!finished) return;
     const lead = await this.prisma.lead.findUnique({ where: { id: job.lead_id }, include: LEAD_FOR_BOT });
     if (lead && !lead.bot_paused) {
-      await this.handover(lead, 'bot_failed', 'The bot could not answer. Please reply to the client.').catch(() => undefined);
+      await this.handover(lead, 'bot_failed', `The bot could not answer (${message.slice(0, 200)}). Please reply to the client, and check Settings, Bot AI.`).catch(() => undefined);
     }
   }
 
@@ -212,17 +256,26 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
     if (next) this.timer = setTimeout(() => this.kick(), Math.min(Math.max(next.next_attempt_at.getTime() - Date.now(), 250), 300_000));
   }
 
-  private async process(job: { id: string; lead_id: string; outbound_message_id: string | null }, options: RunOptions = {}) {
+  private async process(job: { id: string; lead_id: string; outbound_message_id: string | null }, options: RunOptions = {}): Promise<Date | void> {
     if (job.outbound_message_id) return this.deliver(job.outbound_message_id);
     let lead = await this.prisma.lead.findUnique({ where: { id: job.lead_id }, include: LEAD_FOR_BOT });
     const config = await this.ai.config();
     if (!lead || !this.ai.isReady(config)) return;
+    // Phase 12: the brand of this chat decides the name, language, tone and the kind of sale.
+    const brain = await this.brain(lead.brand_id);
+    lead.language = brainLanguage(brain, lead.language);
     if (lead.bot_paused) {
       // Waiting for a person. The bot either steps back in (the client asked for it) or says once that the team has it.
-      if (!(await this.whilePaused(lead, job.id, config.brand_name))) return;
+      if (!(await this.whilePaused(lead, job.id, brain.name))) return;
       lead = await this.prisma.lead.findUniqueOrThrow({ where: { id: job.lead_id }, include: LEAD_FOR_BOT });
+      lead.language = brainLanguage(brain, lead.language);
     }
     if (!BOT_STAGES.includes(lead.stage)) return;
+    if (!options.promptVersion) {
+      const wait = await this.waitForPerson(lead.id);
+      if (wait === 'person_answered') return;
+      if (wait) return wait;
+    }
 
     const messages = await this.prisma.leadMessage.findMany({ where: { lead_id: lead.id }, orderBy: { sent_at: 'asc' }, take: 200 });
     const lastOut = messages.filter((m) => m.direction === MessageDirection.OUT).at(-1);
@@ -233,18 +286,22 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
 
     const rule = checkHardRules(text);
     if (rule?.type === 'decline') {
-      await this.finish(job.id, lead, botText('decline', language), hasGreeted, config.brand_name, { stage: LeadStage.DECLINED, lost_reason: rule.reason });
+      await this.finish(job.id, lead, botText('decline', language), hasGreeted, brain.name, { stage: LeadStage.DECLINED, lost_reason: rule.reason });
       return;
     }
     if (rule?.type === 'stop') {
       // A stop request turns follow-ups off for this client.
       await this.prisma.lead.update({ where: { id: lead.id }, data: { opted_out: true } });
       await this.prisma.followup.updateMany({ where: { lead_id: lead.id, sent_at: null, cancelled_at: null }, data: { cancelled_at: new Date(), cancel_reason: 'Client asked to stop' } });
-      await this.finish(job.id, lead, botText('stop', language), hasGreeted, config.brand_name, { stage: LeadStage.NURTURE });
+      await this.finish(job.id, lead, botText('stop', language), hasGreeted, brain.name, { stage: LeadStage.NURTURE });
       return;
     }
     if (rule?.type === 'handover') {
       await this.handover(lead, rule.kind, rule.reason, job.id);
+      return;
+    }
+    if (brain.sells === 'GOODS') {
+      await this.processGoods(job.id, lead, messages, text, hasGreeted, brain, options);
       return;
     }
 
@@ -253,7 +310,7 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
     const newReports = lead.stage === LeadStage.AWAITING_PAYMENT ? [] : await this.design.analysePending(lead.id, language);
     const verdict = designDecision(newReports);
     if (verdict === 'decline') {
-      await this.finish(job.id, lead, botText('decline', language), hasGreeted, config.brand_name, {
+      await this.finish(job.id, lead, botText('decline', language), hasGreeted, brain.name, {
         stage: LeadStage.DECLINED,
         lost_reason: 'Reference image breaks the content policy',
       });
@@ -268,7 +325,7 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
 
     const artTypes = await this.artTypes();
     const notesBefore = lead.brief?.notes ?? null;
-    const output = await this.generate(lead, messages, artTypes, text, config.brand_name, newIds, options);
+    const output = await this.generate(lead, messages, artTypes, text, brain.name, newIds, options);
     const brief = await this.saveExtraction(lead, output, messages);
     const replyMinutes = this.replyMinutes(messages, fresh[0]?.sent_at);
     const repeat = Boolean(lead.partner_id) || (await this.prisma.order.count({ where: { lead_id: lead.id } })) > 0;
@@ -284,7 +341,7 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
       await this.openHandover(lead, 'unsure', output.handover_reason ?? 'The bot asked for help.');
       const fallback = botText('handover', language, { hours: HANDOVER_RULES.unsure.hours });
       const reply = output.reply?.trim() && !replyProblem(output.reply, []) ? output.reply : fallback;
-      await this.finish(job.id, lead, reply, hasGreeted, config.brand_name, {});
+      await this.finish(job.id, lead, reply, hasGreeted, brain.name, {});
       return;
     }
     if (AFTER_BRIEF.includes(lead.stage)) {
@@ -292,7 +349,7 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
       if ((lead.brief?.notes ?? null) !== notesBefore) {
         await this.audit.record({ actorId: null, action: 'brief.client_update', entityType: 'lead', entityId: lead.id, details: { notes: lead.brief?.notes } });
       }
-      await this.finish(job.id, lead, output.reply, hasGreeted, config.brand_name, {});
+      await this.finish(job.id, lead, output.reply, hasGreeted, brain.name, {});
       return;
     }
     if (result.qualified) {
@@ -302,26 +359,142 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
       const closing = readings.length
         ? `${readings.join(' ')} ${botText('qualified_after_reading', language)}`
         : botText('qualified', language);
-      await this.finish(job.id, lead, closing, hasGreeted, config.brand_name, { stage: LeadStage.ANALYSING, mustHavesComplete: true });
+      await this.finish(job.id, lead, closing, hasGreeted, brain.name, { stage: LeadStage.ANALYSING, mustHavesComplete: true });
       const updated = await this.prisma.lead.findUniqueOrThrow({ where: { id: lead.id }, include: LEAD_FOR_BOT });
       await this.openHandover(updated, 'qualified', `Qualified lead, score ${result.score}. Please check references and send the quote.`);
+      // Phase 10: a campaign with auto quote sends the quote and payment link at once.
+      await this.campaigns.onQualified(lead.id);
       return;
     }
     if (result.missing.length === 0) {
       const stage = result.score >= 40 ? LeadStage.NURTURE : LeadStage.LOST;
-      await this.finish(job.id, lead, output.reply, hasGreeted, config.brand_name, {
+      await this.finish(job.id, lead, output.reply, hasGreeted, brain.name, {
         stage,
         lost_reason: stage === LeadStage.LOST ? 'Low qualification score' : undefined,
       });
       return;
     }
     if (output.next_stage === 'Lost' && output.lost_reason) {
-      await this.finish(job.id, lead, output.reply, hasGreeted, config.brand_name, { stage: LeadStage.LOST, lost_reason: output.lost_reason });
+      await this.finish(job.id, lead, output.reply, hasGreeted, brain.name, { stage: LeadStage.LOST, lost_reason: output.lost_reason });
       return;
     }
-    await this.finish(job.id, lead, output.reply, hasGreeted, config.brand_name, {
+    await this.finish(job.id, lead, output.reply, hasGreeted, brain.name, {
       stage: lead.stage === LeadStage.QUALIFYING ? undefined : LeadStage.QUALIFYING,
     });
+  }
+
+  /** Phase 12: the brand of a chat. Chats without a brand use the bot name from Settings. */
+  async brain(brandId: string | null | undefined, fallbackName?: string): Promise<BrandBrain> {
+    const row = brandId ? await this.prisma.brand.findUnique({ where: { id: brandId } }) : null;
+    return brainOf(row, fallbackName ?? (await this.ai.config()).brand_name);
+  }
+
+  /** Phase 12: a GOODS brand may repeat prices the team wrote in its notes and knowledge. ART brands get none. */
+  private async goodsPrices(brandId: string | null | undefined): Promise<number[]> {
+    if (!brandId) return [];
+    const row = await this.prisma.brand.findUnique({ where: { id: brandId }, select: { sells: true, bot_notes: true, greeting: true } });
+    if (row?.sells !== 'GOODS') return [];
+    const docs = await this.prisma.kbDocument.findMany({ where: { OR: [{ brand_id: brandId }, { brand_id: null }] }, select: { body: true }, take: 200 });
+    const lines = await this.catalog.lines(brandId);
+    const delivery = await this.catalog.delivery(brandId);
+    return [
+      ...writtenPrices([row.bot_notes, row.greeting, ...docs.map((doc) => doc.body)]),
+      ...lines.map((line) => line.price),
+      delivery.delivery_fee,
+      ...(delivery.free_delivery_over ? [delivery.free_delivery_over] : []),
+    ];
+  }
+
+  /**
+   * Phase 12: products or services. The bot answers from the brand knowledge and collects the order
+   * details. When the client says yes, the order goes to the team as a task. No art brief, no design check.
+   */
+  private async processGoods(
+    jobId: string,
+    lead: BotLead,
+    messages: Parameters<BotService['briefFor']>[1],
+    text: string,
+    hasGreeted: boolean,
+    brain: BrandBrain,
+    options: RunOptions,
+  ) {
+    const firstReply = (reply: string) => (!hasGreeted && brain.greeting ? `${brain.greeting} ${reply}` : reply);
+    // Phase 13: with a catalog the bot takes cash on delivery orders itself.
+    const catalog = await this.catalog.lines(brain.id);
+    if (catalog.length) {
+      const draft = await this.codOrders.pendingDraft(lead.id);
+      if (draft && isYes(text)) {
+        const order = await this.codOrders.place(draft.id);
+        const fresh = await this.prisma.lead.findUniqueOrThrow({ where: { id: lead.id }, select: { id: true, stage: true, assigned_seller_id: true } });
+        await this.openHandover(fresh, 'qualified', this.codOrders.taskText(order));
+        const total = `${order.currency} ${Number(order.total).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+        await this.finish(jobId, lead, firstReply(orderText('placed', lead.language, { number: order.number ?? '', phone: order.phone, total })), hasGreeted, brain.name, {
+          stage: lead.stage === LeadStage.NEW || lead.stage === LeadStage.NURTURE ? LeadStage.QUALIFYING : undefined,
+        });
+        return;
+      }
+      if (draft && isCancel(text)) {
+        await this.codOrders.cancelDraft(draft.id);
+        await this.finish(jobId, lead, firstReply(orderText('cancelled', lead.language)), hasGreeted, brain.name, {});
+        return;
+      }
+    }
+    const output = await this.generate(lead, messages, [], text, brain.name, new Set(), options);
+    await this.saveExtraction(lead, output, messages);
+    const toQualifying = lead.stage === LeadStage.NEW || lead.stage === LeadStage.NURTURE ? LeadStage.QUALIFYING : undefined;
+    if (output.handover_reason || output.next_stage === 'Handover') {
+      await this.openHandover(lead, 'unsure', output.handover_reason ?? 'The bot asked for help.');
+      const fallback = botText('handover', lead.language, { hours: HANDOVER_RULES.unsure.hours });
+      const reply = output.reply?.trim() && !replyProblem(output.reply, []) ? output.reply : fallback;
+      await this.finish(jobId, lead, firstReply(reply), hasGreeted, brain.name, {});
+      return;
+    }
+    if (output.next_stage === 'Lost' && output.lost_reason) {
+      await this.finish(jobId, lead, firstReply(output.reply), hasGreeted, brain.name, { stage: LeadStage.LOST, lost_reason: output.lost_reason });
+      return;
+    }
+    if (catalog.length) {
+      if (output.next_stage === 'Analysing') {
+        // The order summary and its total come from the catalog, never from the AI.
+        const result = await this.codOrders.draftFrom(lead, this.turns(messages), catalog, await this.catalog.delivery(brain.id));
+        await this.finish(jobId, lead, firstReply(result.ok ? result.summary : result.message || output.reply), hasGreeted, brain.name, { stage: toQualifying });
+        return;
+      }
+      const { text: reply, codes } = pictureCodes(output.reply);
+      await this.finish(jobId, lead, firstReply(reply || output.reply), hasGreeted, brain.name, { stage: toQualifying });
+      if (codes.length) await this.catalog.sendPictures(lead.id, brain.id, codes).catch((error: unknown) => this.logger.warn(`Product pictures failed: ${error instanceof Error ? error.message : 'unknown'}`));
+      return;
+    }
+    await this.finish(jobId, lead, firstReply(output.reply), hasGreeted, brain.name, { stage: toQualifying });
+    if (output.next_stage === 'Analysing') {
+      // The client said yes to the order: one task for the team, not one per message.
+      const open = await this.prisma.handover.count({ where: { lead_id: lead.id, kind: 'qualified', closed_at: null } });
+      if (!open) {
+        const brief = await this.prisma.brief.findUnique({ where: { lead_id: lead.id }, select: { art_type: true, notes: true } });
+        const fresh = await this.prisma.lead.findUniqueOrThrow({ where: { id: lead.id }, select: { id: true, stage: true, assigned_seller_id: true, phone: true } });
+        const summary = [`Order ready for ${brain.name}`, brief?.art_type, brief?.notes, fresh.phone ? `phone +${fresh.phone}` : null].filter(Boolean).join('. ');
+        await this.openHandover(fresh, 'qualified', `${summary.slice(0, 280)}. Please confirm the order with the client.`);
+      }
+    }
+  }
+
+  /**
+   * A person (Lily in the Instagram app, or the team in the dashboard) may be talking to this client.
+   * - The person already answered the client's last message: the bot stays quiet.
+   * - The person chatted in the last 24 hours: the bot gives them a few minutes, then answers if they did not.
+   */
+  private async waitForPerson(leadId: string): Promise<Date | 'person_answered' | null> {
+    const [lastClient, lastPerson] = await Promise.all([
+      this.prisma.leadMessage.findFirst({ where: { lead_id: leadId, direction: MessageDirection.IN }, orderBy: { sent_at: 'desc' } }),
+      this.prisma.leadMessage.findFirst({ where: { lead_id: leadId, sender: MessageSender.HUMAN }, orderBy: { sent_at: 'desc' } }),
+    ]);
+    if (!lastClient || !lastPerson) return null;
+    if (lastPerson.sent_at > lastClient.sent_at) return 'person_answered';
+    if (Date.now() - lastPerson.sent_at.getTime() > 24 * 3_600_000) return null;
+    const settings = await this.prisma.botSettings.findUnique({ where: { id: 1 } });
+    const minutes = Number((settings?.data as { human_wait_minutes?: number } | undefined)?.human_wait_minutes ?? HUMAN_WAIT_MINUTES);
+    const due = new Date(lastClient.sent_at.getTime() + Math.max(0, minutes) * 60_000);
+    return due.getTime() > Date.now() ? due : null;
   }
 
   private async artTypes(): Promise<ScoreRateType[]> {
@@ -373,10 +546,34 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
     const memory = lead.shopify_customer_id
       ? await this.prisma.clientMemory.findUnique({ where: { customer_id: lead.shopify_customer_id } })
       : null;
-    const snippets = await this.knowledge.search(`${text} ${lead.brief?.art_type ?? ''} ${lead.brief?.style ?? ''}`);
+    const brain = await this.brain(lead.brand_id, brand);
+    brand = brain.name;
+    const snippets = await this.knowledge.search(`${text} ${lead.brief?.art_type ?? ''} ${lead.brief?.style ?? ''}`, 5, brain.id);
     const brief = this.briefFor(lead, messages);
     const items = (policy?.data as { items?: { title: string; body: string }[] } | undefined)?.items ?? [];
     const limits = (settings?.data as { max_bot_total?: unknown } | undefined)?.max_bot_total ?? {};
+    // Phase 11 and 12: the brand name, website, tone, language and team notes.
+    const brandNotes = brandBlock(brain);
+    // Phase 10: what the campaign sells and its website.
+    const campaign = await this.campaigns.promptFor(lead.id).catch(() => '');
+    if (brain.sells === 'GOODS') {
+      // Phase 12: products or services. Its own short prompt, no art brief.
+      return (
+        goodsPrompt({
+          brand_name: brand,
+          tone: toneRule(brain),
+          language: languageRule(brain),
+          order_fields: brain.order_fields,
+          client_memory_json: JSON.stringify(memory?.facts_json ?? {}),
+          kb_snippets: snippets.join('\n---\n') || 'none',
+          today: new Date().toISOString().slice(0, 10),
+        }) +
+        brandNotes +
+        // Phase 13: the products and prices the bot may offer, and how it takes the order.
+        catalogPrompt(await this.catalog.lines(brain.id), await this.catalog.delivery(brain.id)) +
+        campaign
+      );
+    }
     const values: Record<string, string> = {
       brand_name: brand,
       stage: lead.stage,
@@ -403,14 +600,15 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
       : lead.stage === LeadStage.QUOTED ? QUOTE_RULES.replace('{{quote}}', quoteText).replace('{{link}}', link)
       : lead.stage === LeadStage.AWAITING_PAYMENT ? PAYMENT_RULES.replace('{{quote}}', quoteText).replace('{{link}}', link)
       : '';
-    return body + PHASE_RULES.replace('{{today}}', new Date().toISOString().slice(0, 10)) + stageRules;
+    return body + PHASE_RULES.replace('{{today}}', new Date().toISOString().slice(0, 10)) + brandNotes + campaign + stageRules;
   }
 
   private turns(messages: { direction: MessageDirection; text: string | null; attachments: Prisma.JsonValue }[]): ChatTurn[] {
     const turns: ChatTurn[] = [];
     for (const message of messages.slice(-24)) {
       const count = (message.attachments as unknown[]).length;
-      const content = [message.text, count ? `[client sent ${count} image(s)]` : ''].filter(Boolean).join('\n');
+      const note = !count ? '' : message.direction === MessageDirection.IN ? `[client sent ${count} image(s)]` : '[sample picture sent]';
+      const content = [message.text, note].filter(Boolean).join('\n');
       if (!content) continue;
       const role = message.direction === MessageDirection.IN ? 'user' : 'assistant';
       const last = turns.at(-1);
@@ -434,7 +632,11 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
     const system = await this.system(lead, artTypes, text, brand, messages, newIds, options);
     const turns = this.turns(messages);
     const quote = await this.activeQuote(lead.id);
-    const allowed = quote ? [Number(quote.total), Number(quote.upfront_amount)] : [];
+    const allowed = [
+      ...(quote ? [Number(quote.total), Number(quote.upfront_amount)] : []),
+      ...(await this.campaigns.allowedPrices(lead.id).catch(() => [])),
+      ...(await this.goodsPrices(lead.brand_id)),
+    ];
     let output = await this.ai.reply(system, turns);
     const problem = replyProblem(output.reply, allowed);
     if (problem) {
@@ -445,9 +647,14 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
         Object.entries(output.extracted).map(([key, value]) => [key, value ?? first[key as keyof typeof first]]),
       ) as BotOutput['extracted'];
       if (replyProblem(output.reply, allowed)) {
-        const brief = this.briefFor(lead, messages);
-        const next = missingFields(brief)[0] ?? 'art_type';
-        output = { ...output, reply: botText(`ask_${next}`, lead.language) };
+        if ((await this.brain(lead.brand_id, brand)).sells === 'GOODS') {
+          // Phase 12: no art questions for a products brand.
+          output = { ...output, reply: botText('team_will_check', lead.language) };
+        } else {
+          const brief = this.briefFor(lead, messages);
+          const next = missingFields(brief)[0] ?? 'art_type';
+          output = { ...output, reply: botText(`ask_${next}`, lead.language) };
+        }
       }
     }
     return output;
@@ -533,6 +740,8 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
       return row;
     });
     await this.deliver(message.id);
+    // Phase 10: sample pictures for campaign clients, after the text reply.
+    await this.campaigns.afterBotReply(lead.id).catch((error: unknown) => this.logger.warn(`Sample pictures failed: ${error instanceof Error ? error.message : 'unknown'}`));
   }
 
   private createBotMessage(tx: Prisma.TransactionClient, lead: { id: string; channel: Channel }, text: string) {
@@ -574,9 +783,15 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
     if (!open) return false;
     const personReplied = await this.prisma.leadMessage.count({ where: { lead_id: lead.id, sender: MessageSender.HUMAN, sent_at: { gte: open.opened_at } } });
     if (personReplied) return false;
-    const last = await this.prisma.leadMessage.findFirst({ where: { lead_id: lead.id, direction: MessageDirection.IN }, orderBy: { sent_at: 'desc' } });
+    // Every client message since the handover counts, so "tum se baat karni hai" followed by "hi" still works.
+    const sinceHandover = await this.prisma.leadMessage.findMany({
+      where: { lead_id: lead.id, direction: MessageDirection.IN, sent_at: { gte: open.opened_at } },
+      orderBy: { sent_at: 'desc' },
+      take: 20,
+    });
+    const wantsBot = sinceHandover.some((message) => WANTS_BOT.test(message.text ?? ''));
     // Only a simple "I want a person" or a failed bot can be undone by the client. Angry, refund, legal and IP stay with the team.
-    if (['human', 'bot_failed'].includes(open.kind) && WANTS_BOT.test(last?.text ?? '')) {
+    if (['human', 'bot_failed'].includes(open.kind) && wantsBot) {
       await this.prisma.$transaction(async (tx) => {
         await tx.handover.updateMany({ where: { lead_id: lead.id, closed_at: null, kind: { notIn: TASK_KINDS } }, data: { closed_at: new Date() } });
         await tx.lead.update({
@@ -625,14 +840,14 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   async handover(lead: BotLead, kind: HandoverKind, reason: string, jobId?: string, textKey = 'handover') {
-    const config = await this.ai.config();
+    const brain = await this.brain(lead.brand_id);
     const settings = await this.prisma.botSettings.findUnique({ where: { id: 1 } });
     const hours = (settings?.data as { handover_reply_hours?: number } | undefined)?.handover_reply_hours ?? HANDOVER_RULES[kind].hours;
     await this.openHandover(lead, kind, reason);
     const greeted = (await this.prisma.leadMessage.count({ where: { lead_id: lead.id, sender: MessageSender.BOT } })) > 0;
     const text = botText(textKey, lead.language, { hours });
     const message = await this.prisma.$transaction(async (tx) => {
-      const row = await this.createBotMessage(tx, lead, greeted ? text : `${botText('disclosure', lead.language, { brand: config.brand_name })} ${text}`);
+      const row = await this.createBotMessage(tx, lead, greeted ? text : `${botText('disclosure', lead.language, { brand: brain.name })} ${text}`);
       if (jobId) await tx.botJob.update({ where: { id: jobId }, data: { outbound_message_id: row.id } });
       return row;
     });
@@ -696,7 +911,9 @@ export class BotService implements OnApplicationBootstrap, OnModuleDestroy {
     const config = await this.ai.config();
     const messages = await this.prisma.leadMessage.findMany({ where: { lead_id: leadId }, orderBy: { sent_at: 'asc' }, take: 200 });
     const text = messages.filter((m) => m.direction === MessageDirection.IN).at(-1)?.text ?? '';
-    const output = await this.generate(lead, messages, await this.artTypes(), text, config.brand_name);
+    const brain = await this.brain(lead.brand_id, config.brand_name);
+    lead.language = brainLanguage(brain, lead.language);
+    const output = await this.generate(lead, messages, await this.artTypes(), text, brain.name);
     return { text: output.reply };
   }
 }

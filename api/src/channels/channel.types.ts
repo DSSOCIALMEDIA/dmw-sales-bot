@@ -21,6 +21,8 @@ export interface InboundMessage {
   echo?: boolean;
   /** Instagram: a public comment. It allows one private reply within 7 days. */
   comment?: { id: string; media_id?: string };
+  /** Phase 11: the Instagram account or Facebook Page that received it (the webhook entry id). */
+  account?: string;
 }
 
 export interface InboundStatus {
@@ -44,11 +46,15 @@ export interface SendOptions {
   human?: boolean;
   /** Send as the one private reply to this Instagram comment. */
   comment_id?: string;
+  /** Phase 11: send from this connected account. Empty means the main account in Settings, Channels. */
+  account_id?: string | null;
 }
 
 export type OutboundMessage =
   | { kind: 'text'; text: string }
-  | { kind: 'template'; name: string; language: string };
+  | { kind: 'template'; name: string; language: string }
+  /** Phase 10: a picture from a public https address, with an optional caption. */
+  | { kind: 'image'; url: string; caption?: string };
 
 export interface WindowState {
   can_reply: boolean;

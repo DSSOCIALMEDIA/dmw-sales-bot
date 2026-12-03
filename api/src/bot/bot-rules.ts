@@ -93,6 +93,18 @@ const TEXT: Record<string, Record<Lang, string>> = {
     ur: 'السلام علیکم، میں {brand} کا ورچوئل اسسٹنٹ ہوں۔',
     ar: 'مرحبًا، أنا المساعد الافتراضي لـ {brand}.',
   },
+  team_will_check: {
+    en: 'Let me check that with our team. They will confirm it here shortly.',
+    'ur-Latn': 'Main yeh team se confirm kar leta hoon, woh jald yahin bata denge.',
+    ur: 'میں یہ ٹیم سے معلوم کر لیتا ہوں، وہ جلد یہیں بتا دیں گے۔',
+    ar: 'سأتحقق من ذلك مع فريقنا وسيؤكدون هنا قريبًا.',
+  },
+  how_can_i_help: {
+    en: 'How can I help you today?',
+    'ur-Latn': 'Main aap ki kya madad kar sakta hoon?',
+    ur: 'میں آپ کی کیا مدد کر سکتا ہوں؟',
+    ar: 'كيف يمكنني مساعدتك اليوم؟',
+  },
   handover: {
     en: 'Connecting you with our team. They will reply within {hours} hours.',
     'ur-Latn': 'Main aapko hamari team se connect kar raha hoon. Woh {hours} ghante mein jawab denge.',

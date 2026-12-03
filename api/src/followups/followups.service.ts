@@ -9,7 +9,8 @@ import { RealtimeGateway } from '../channels/realtime.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductionService } from '../production/production.service';
 import { formatMoney } from '../quotes/quote-math';
-import { inWindow, intoWindow, planTouches, referralCode, safeZone, SEQUENCES, TOUCH_LABEL, touchText } from './followup-plan';
+import { GrowthService } from '../growth/growth.service';
+import { GROWTH_STAGES, inWindow, intoWindow, planTouches, referralCode, safeZone, SEQUENCES, TOUCH_LABEL, touchText } from './followup-plan';
 
 const WINDOW_MS = 24 * 3_600_000;
 const CLOSING = ['close', 'close_offers'];
@@ -35,6 +36,7 @@ export class FollowupsService implements OnApplicationBootstrap, OnModuleDestroy
     private readonly audit: AuditService,
     private readonly realtime: RealtimeGateway,
     private readonly production: ProductionService,
+    private readonly growth: GrowthService,
   ) {}
 
   onApplicationBootstrap() {
@@ -111,7 +113,7 @@ export class FollowupsService implements OnApplicationBootstrap, OnModuleDestroy
       if (!planned.length) continue;
       await this.prisma.$transaction(async (tx) => {
         await tx.followup.updateMany({
-          where: { lead_id: lead.id, sent_at: null, cancelled_at: null },
+          where: { lead_id: lead.id, sent_at: null, cancelled_at: null, stage: { notIn: GROWTH_STAGES } },
           data: { cancelled_at: new Date(), cancel_reason: 'A newer message started a new plan' },
         });
         await tx.followup.createMany({
@@ -174,6 +176,9 @@ export class FollowupsService implements OnApplicationBootstrap, OnModuleDestroy
       art: brief?.art_type || 'artwork',
       missing_field: missing[0] ?? '',
       ref: referralCode(lead.id),
+      ref_discount: settings.referral_discount_percent === 0 ? '' : `${settings.referral_discount_percent ?? 10}%`,
+      ref_reward: settings.referral_reward_percent === 0 ? '' : `${settings.referral_reward_percent ?? 10}%`,
+      merch: (await this.growth.merchLink(lead.id)) || (settings.shop_url ?? 'https://digitalmaker.world'),
       kind: { sketch: 'sketch', colour: 'colour version', final: 'final artwork' }[(await this.production.awaiting(lead.id))?.kind ?? 'sketch'] ?? 'preview',
     };
   }
@@ -216,11 +221,18 @@ export class FollowupsService implements OnApplicationBootstrap, OnModuleDestroy
       const cancel = (reason: string) =>
         this.prisma.followup.updateMany({ where: { id: touch.id, sent_at: null }, data: { cancelled_at: new Date(), cancel_reason: reason } });
       if (lead.opted_out) { await cancel('Client asked to stop'); continue; }
-      if (lead.stage !== touch.stage) { await cancel('The stage changed'); continue; }
-      const anchor = await this.anchor(lead.id);
-      if (!anchor || !touch.anchor_at || anchor.getTime() !== touch.anchor_at.getTime() || !this.waitingOnClient(lead, anchor)) {
-        await cancel('The client replied or a newer message was sent');
-        continue;
+      // Growth touches (cart, occasion, referral) are not tied to the lead's stage or waiting period.
+      const growth = GROWTH_STAGES.includes(touch.stage);
+      if (growth) {
+        const invalid = await this.growth.stillValid(touch);
+        if (invalid) { await cancel(invalid); continue; }
+      } else {
+        if (lead.stage !== touch.stage) { await cancel('The stage changed'); continue; }
+        const anchor = await this.anchor(lead.id);
+        if (!anchor || !touch.anchor_at || anchor.getTime() !== touch.anchor_at.getTime() || !this.waitingOnClient(lead, anchor)) {
+          await cancel('The client replied or a newer message was sent');
+          continue;
+        }
       }
       const zone = safeZone(lead.timezone, lead.country);
       const start = settings.send_window_start ?? '10:00';
@@ -235,8 +247,10 @@ export class FollowupsService implements OnApplicationBootstrap, OnModuleDestroy
         if (claimedApprove.count && !(await this.production.autoApprove(lead.id))) await cancel('Nothing was waiting for approval');
         continue;
       }
-      if (lead.stage === LeadStage.IN_PRODUCTION && !(await this.production.awaiting(lead.id))) { await cancel('The preview was answered'); continue; }
-      const text = touchText(touch.template_key, lead.language, await this.values(lead, settings));
+      if (!growth && lead.stage === LeadStage.IN_PRODUCTION && !(await this.production.awaiting(lead.id))) { await cancel('The preview was answered'); continue; }
+      const values = { ...(await this.values(lead, settings)), ...(growth ? await this.growth.touchValues(touch, settings) : {}) };
+      const key = touch.template_key === 'referral' && !values.ref_discount ? 'referral_plain' : touch.template_key;
+      const text = touchText(key, lead.language, values);
       if (!text) { await cancel('Nothing to say for this touch'); continue; }
       const manual = this.manualReason(lead, settings);
       if (manual) {
@@ -268,11 +282,13 @@ export class FollowupsService implements OnApplicationBootstrap, OnModuleDestroy
 
   /** Runs for every client message: follow-ups stop the moment the client replies. */
   async onClientMessage(leadId: string, messageId: string) {
+    // A reply stops the waiting-period touches. Occasion and referral messages are about other dates, so they stay.
     await this.prisma.followup.updateMany({
-      where: { lead_id: leadId, sent_at: null, cancelled_at: null },
+      where: { lead_id: leadId, sent_at: null, cancelled_at: null, stage: { notIn: ['OCCASION', 'REFERRAL'] } },
       data: { cancelled_at: new Date(), cancel_reason: 'The client replied' },
     });
     const message = await this.prisma.leadMessage.findUnique({ where: { id: messageId }, select: { text: true } });
+    await this.growth.onClientText(leadId, message?.text).catch((error: unknown) => this.logger.warn(`Referral check failed: ${error instanceof Error ? error.message : 'unknown'}`));
     // A stop request turns follow-ups off even when the bot is switched off.
     // Writing anything else after a stop request means the client is back.
     const stop = checkHardRules(message?.text ?? '')?.type === 'stop';
